@@ -39,12 +39,16 @@ class GraspPolicy:
         self.device = torch.device(cfg.models.act_device)
         self.policy = ACTPolicy.from_pretrained(str(folder))
         # Re-plan from a fresh picture every n_action_steps instead of the trained default (often the
-        # whole chunk): the rest of each predicted chunk is thrown away.
-        steps, chunk = int(cfg.grasp.n_action_steps), self.policy.config.chunk_size
-        if not 1 <= steps <= chunk:
-            raise ValueError(f"grasp.n_action_steps is {steps}: it must be between 1 and the policy's chunk_size {chunk}")
-        self.policy.config.n_action_steps = steps
-        self.policy.reset()   # the action queue's length is set from n_action_steps here
+        # whole chunk): the rest of each predicted chunk is thrown away. A list shrinks the step count with
+        # each re-plan (long open-loop moves while far away, more frequent looks near the cup); its last
+        # value repeats for every later chunk.
+        steps = cfg.grasp.n_action_steps
+        self.schedule = [int(s) for s in (steps if isinstance(steps, list) else [steps])]
+        chunk = self.policy.config.chunk_size
+        if not self.schedule or not all(1 <= s <= chunk for s in self.schedule):
+            raise ValueError(f"grasp.n_action_steps is {steps}: each value must be between 1 and the policy's "
+                             f"chunk_size {chunk}")
+        self.reset()
         self.policy.to(self.device).eval()
         self.preprocess, self.postprocess = make_pre_post_processors(
             self.policy.config, pretrained_path=str(folder),
@@ -57,12 +61,22 @@ class GraspPolicy:
         _, self.image_height, self.image_width = feature.shape   # channels first
 
     def reset(self) -> None:
-        """Call before each grasp attempt: forget the previous attempt's planned actions."""
+        """Call before each grasp attempt: forget the previous attempt's planned actions and restart the
+        step schedule."""
+        # LeRobot sizes the action queue from n_action_steps on reset: size it for the largest step count.
+        self.policy.config.n_action_steps = max(self.schedule)
         self.policy.reset()
+        self.replans = 0      # chunks predicted so far in this attempt
+        self.steps = self.schedule[0]   # steps run from the current chunk
 
     def act(self, frame: np.ndarray, joints: dict[str, float]) -> dict[str, float]:
         """One control step: wrist frame (BGR, as the camera gives it) + joint positions -> joint targets."""
         from lerobot.common.control_utils import predict_action
+
+        if not self.policy._action_queue:   # this step predicts a new chunk: take the next step count
+            self.steps = self.schedule[min(self.replans, len(self.schedule) - 1)]
+            self.policy.config.n_action_steps = self.steps
+            self.replans += 1
 
         observation = {
             self.camera: wrist_image(frame, self.image_width, self.image_height),

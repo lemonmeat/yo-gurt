@@ -523,7 +523,8 @@ class Brain:
             self.arm.set_target(action, self.cfg.arm.max_speed_dps)
             self._watch_gripper(action["gripper"])
             self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
-                           f"{elapsed:.0f}/{cfg.duration_s} s): gripper {action['gripper']:.0f}%.")
+                           f"{elapsed:.0f}/{cfg.duration_s} s, chunk {self.policy.replans} runs "
+                           f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
             await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
         self.arm.hold()
         return "VERIFY"
