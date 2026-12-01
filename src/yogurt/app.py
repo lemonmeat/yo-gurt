@@ -375,9 +375,37 @@ def make_app(cfg, brain: Brain) -> web.Application:
 
     @routes.get("/api/lab/datasets/{name}")
     async def lab_dataset(request):
+        """One dataset for the browser. A collection whose datasets changed since it was built is rebuilt
+        first (seconds), unless a session is recording or another change is running: then it is shown as
+        it is, marked out of date."""
         name = request.match_info["name"]
         not_recording(name)
-        return web.json_response(await asyncio.to_thread(lab.describe, name))
+        lab.check_name(name)
+        refresh_error = None
+        status = await asyncio.to_thread(lab.collection_status, name)
+        if status and status["stale"] and not status["missing"] and not brain.session.busy \
+                and lab.LOCK.acquire(blocking=False):
+            try:
+                await asyncio.to_thread(lab.refresh_collection, name)
+            except Exception as e:  # e.g. every episode of its datasets disabled: show the last build
+                log.warning("rebuilding collection %s: %s", name, e)
+                refresh_error = str(e)
+            finally:
+                lab.LOCK.release()
+        described = await asyncio.to_thread(lab.describe, name)
+        if refresh_error and described.get("collection"):
+            described["collection"]["error"] = refresh_error
+        return web.json_response(described)
+
+    @routes.post("/api/lab/collections")
+    async def lab_collection(request):
+        """Create a collection ({name, datasets, new: true}) or change which datasets it holds (new: false)."""
+        body = await request.json()
+        name = body.get("name")
+        result = await rewrite(name, lab.save_collection, body.get("datasets"), body.get("new"))
+        brain.say(f"Lab: {'created' if body.get('new') else 'updated'} collection {name} from "
+                  f"{', '.join(body['datasets'])} ({result['episodes']} episodes, {result['frames']} frames)")
+        return web.json_response({"ok": True, **result})
 
     @routes.get("/api/lab/datasets/{name}/episodes/{index:\\d+}/joints")
     async def lab_joints(request):

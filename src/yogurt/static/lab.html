@@ -118,6 +118,18 @@
   .jrow canvas { width:100%; height:32px; display:block; }
   .jrow span:last-child { text-align:right; font-size:12px; color:var(--g200); font-variant-numeric:tabular-nums; }
   .train { margin-top:16px; padding:14px 16px; }
+  .collbox { padding:12px 16px; margin-bottom:16px; font-size:13px; color:var(--g300); }
+  .collbox .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .collbox a, .linkish { color:var(--orange4); cursor:pointer; text-decoration:none; }
+  .collbox a:hover, .linkish:hover { text-decoration:underline; }
+  .collbox .warnbox { margin:10px 0 0; }
+  .picklist { max-height:300px; overflow-y:auto; border:1px solid var(--g700); border-radius:6px; background:var(--g800); }
+  .picklist label { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--g700); font-size:13px; cursor:pointer; }
+  .picklist label:last-child { border-bottom:0; }
+  .picklist label:hover { background:var(--g700); }
+  .picklist input { accent-color:var(--orange); }
+  .picklist .why { margin-left:auto; font-size:12px; color:var(--g500); text-align:right; }
+  .picklist label.no { cursor:default; opacity:.5; } .picklist label.no:hover { background:none; }
   .train code { display:block; margin-top:8px; padding:10px 12px; border-radius:6px; background:#000; border:1px solid var(--g800);
                 color:var(--g300); font-size:12px; white-space:pre-wrap; word-break:break-all; user-select:all; }
 
@@ -292,6 +304,7 @@
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
   <symbol id="i-move" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 5v14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
 </svg>
 
@@ -317,6 +330,7 @@
     <div class="grow"></div>
     <select class="picker" id="picker" aria-label="Dataset"></select>
     <button class="btn" id="b-new"><svg class="i s"><use href="#i-plus"/></svg>New dataset</button>
+    <button class="btn" id="b-coll" title="Combine datasets into one to train on, without copying their videos"><svg class="i s"><use href="#i-layers"/></svg>New collection</button>
     <button class="btn" id="b-more"><svg class="i s" style="color:var(--red)"><use href="#i-disc"/></svg>Record more</button>
     <button class="btn icon danger" id="b-deldata" aria-label="Delete this dataset from disk" title="Delete this dataset from disk"><svg class="i s"><use href="#i-trash"/></svg></button>
   </div>
@@ -332,6 +346,7 @@
 
   <div id="b-body" hidden>
     <div class="card stats" id="stats"></div>
+    <div class="card collbox" id="coll" hidden></div>
     <div class="layout">
       <div class="card">
         <div class="lhead" id="lhead"></div>
@@ -618,6 +633,27 @@
     <div class="foot">
       <button class="btn cancel" data-close>Cancel</button>
       <button class="btn solid-red" id="mv-go">Move</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="dlg-coll" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="co-title">
+    <h3 id="co-title">New collection</h3>
+    <p>A collection trains on several datasets as one, with their takes mixed together. It does not copy them: its videos are
+      the datasets' own files, so it takes almost no disk space. It uses each dataset as you cleaned it (disabled takes left out,
+      trims applied) and is rebuilt by itself when one of them changes. It uploads and trains like any dataset.</p>
+    <div id="co-name-row">
+      <label class="f" for="co-name">Collection name</label>
+      <input type="text" id="co-name" autocomplete="off" spellcheck="false">
+    </div>
+    <label class="f">Datasets in it</label>
+    <div class="picklist" id="co-list"></div>
+    <div class="hint" id="co-hint"></div>
+    <div class="hint bad" id="co-error"></div>
+    <div class="foot">
+      <button class="btn cancel" data-close>Cancel</button>
+      <button class="btn solid-red" id="co-go">Create collection</button>
     </div>
   </div>
 </div>
@@ -987,7 +1023,7 @@ async function loadDatasets() {
   try { LIST = await get("/api/lab/datasets"); }
   catch (e) { toast("Could not list datasets", e.message, true); return; }
   const pick = $("picker"), ds = LIST.datasets;
-  pick.innerHTML = ds.map(d => `<option value="${esc(d.name)}">${esc(d.name)} — ${d.episodes} episode${d.episodes === 1 ? "" : "s"}${d.problem ? " (unreadable)" : ""}${d.recording ? " (recording)" : ""}</option>`).join("");
+  pick.innerHTML = ds.map(d => `<option value="${esc(d.name)}">${esc(d.name)} — ${d.episodes} episode${d.episodes === 1 ? "" : "s"}${d.collection ? " · COLLECTION" : ""}${d.problem ? " (unreadable)" : ""}${d.recording ? " (recording)" : ""}</option>`).join("");
   $("b-empty").hidden = ds.length > 0;
   pick.hidden = ds.length === 0;
   const name = ds.some(d => d.name === wanted.name) ? wanted.name
@@ -1024,22 +1060,119 @@ function showError(text) { $("b-error").hidden = false; $("b-error-text").textCo
 
 function renderBrowseButtons() {
   const busy = !!(S && (S.session.open || S.session.starting)), entry = currentListEntry();
-  $("b-new").disabled = busy || !LIST;
-  $("b-more").disabled = busy || !entry || !!entry.problem || !D || !!D.problem;
+  const coll = !!(D && D.collection);
+  $("b-new").disabled = $("b-coll").disabled = busy || !LIST;
+  $("b-more").disabled = busy || !entry || !!entry.problem || !D || !!D.problem || coll;
+  $("b-more").title = coll ? "A collection is made of other datasets: record into one of those" : "";
   $("b-deldata").disabled = busy || !D;
-  $("v-del").disabled = busy || !D || D.total_episodes < 2;
-  $("v-del").title = D && D.total_episodes < 2 ? "This is the dataset's only episode: delete the dataset instead" : "Delete this episode from the dataset";
+  $("b-deldata").title = coll ? "Delete this collection (its datasets are kept)" : "Delete this dataset from disk";
+  $("b-deldata").setAttribute("aria-label", $("b-deldata").title);
+  $("v-del").disabled = busy || !D || D.total_episodes < 2 || coll;
+  $("v-del").title = coll ? "Delete it in the dataset it comes from, or edit the collection"
+    : D && D.total_episodes < 2 ? "This is the dataset's only episode: delete the dataset instead" : "Delete this episode from the dataset";
 }
 
 function renderStats() {
   const ep = D.episodes[cur];
   const stat = (k, v) => `<span class="stat"><span>${k}</span><span>${esc(v)}</span></span>`;
-  $("stats").innerHTML = stat("Episodes", D.total_episodes) + stat("Frames", D.total_frames.toLocaleString()) + stat("FPS", D.fps)
-    + stat("Robot", D.robot_type || "—") + stat("Cameras", D.cameras.join(", ") || "—") + stat("On disk", `${D.size_mb} MB`)
+  const own = Math.max(0, D.size_mb - D.shared_mb).toFixed(1);
+  $("stats").innerHTML = (D.collection ? '<span class="pill orange" title="Made of other datasets, without copying them"><i></i>COLLECTION</span>' : "")
+    + stat("Episodes", D.total_episodes) + stat("Frames", D.total_frames.toLocaleString()) + stat("FPS", D.fps)
+    + stat("Robot", D.robot_type || "—") + stat("Cameras", D.cameras.join(", ") || "—")
+    + stat("On disk", D.collection ? `${own} MB + shared videos` : `${D.size_mb} MB`)
     + stat("Folder", D.path) + (ep ? stat("This episode", secs(ep.duration_s)) : "");
   $("t-cmd").textContent = D.train_command;
+  renderCollection();
   renderCleaning();
 }
+
+// ---------------------------------------------------------------- collections: datasets combined without copying
+function renderCollection() {
+  const c = D.collection, box = $("coll");
+  box.hidden = !c;
+  if (!c) return;
+  const counts = {};
+  D.episodes.forEach(e => { if (e.source) counts[e.source[0]] = (counts[e.source[0]] || 0) + 1; });
+  const parts = c.datasets.map(n => c.missing.includes(n)
+    ? `<span class="mono" style="color:var(--red4)">${esc(n)}</span> <span class="muted">(deleted)</span>`
+    : `<a class="mono" data-open="${esc(n)}">${esc(n)}</a> <span class="muted">(${counts[n] || 0} episode${counts[n] === 1 ? "" : "s"})</span>`);
+  let warn = "";
+  if (c.missing.length) warn = `<div class="warnbox">${c.missing.map(esc).join(", ")} ${c.missing.length === 1 ? "no longer exists" : "no longer exist"}.
+    The collection still holds its last build, but it cannot be brought up to date or uploaded until you edit it to leave
+    ${c.missing.length === 1 ? "it" : "them"} out.</div>`;
+  else if (c.error) warn = `<div class="warnbox">Could not bring it up to date: ${esc(c.error)}. This is its last build.</div>`;
+  else if (c.stale) warn = `<div class="warnbox">One of its datasets has changed since it was built. It is rebuilt when you open it
+    while nothing else is running (and before every upload).</div>`;
+  box.innerHTML = `<div class="row"><span>Made of ${parts.join(", ")}, as cleaned in each: disabled takes left out, trims applied.
+      Their takes are mixed together in training.</span><div class="grow"></div>
+      <button class="btn sm" id="co-edit"><svg class="i s"><use href="#i-layers"/></svg>Edit collection</button></div>${warn}`;
+  box.querySelectorAll("[data-open]").forEach(a => a.onclick = () => showDataset(a.dataset.open, null));
+  $("co-edit").disabled = !!(S && (S.session.open || S.session.starting));
+  $("co-edit").onclick = () => openCollection(D);
+}
+function showDataset(name, episode) { wanted = {name, episode}; loadDatasets(); }
+
+let collEdit = null, collPicked = [];
+// what can go in a collection: readable original recordings (not cleaned copies or other collections)
+function collectable(d) {
+  if (d.collection) return "a collection";
+  if (isCopyName(d.name)) return "cleaned copy: pick its original";
+  if (d.problem) return "unreadable";
+  if (d.recording) return "being recorded";
+  return null;
+}
+function openCollection(editing) {
+  if (!LIST) return;
+  collEdit = editing ? editing.name : null;
+  collPicked = editing ? [...editing.collection.datasets.filter(n => !editing.collection.missing.includes(n))]
+                       : (D && !D.collection && !collectable(currentListEntry() || {name:""}) ? [D.name] : []);
+  $("co-title").textContent = editing ? `Edit ${editing.name}` : "New collection";
+  $("co-go").textContent = editing ? "Save collection" : "Create collection";
+  $("co-name-row").hidden = !!editing;
+  $("co-name").value = "collection_" + stamp().slice(6);
+  $("co-error").textContent = "";
+  $("co-list").innerHTML = LIST.datasets.filter(d => d.name !== collEdit).map(d => { const why = collectable(d);
+    return `<label class="${why ? "no" : ""}"><input type="checkbox" value="${esc(d.name)}" ${why ? "disabled" : ""} ${collPicked.includes(d.name) ? "checked" : ""}>
+      <span class="mono">${esc(d.name)}</span><span class="why">${why ? esc(why) : `${d.episodes} episode${d.episodes === 1 ? "" : "s"}, ${d.frames.toLocaleString()} frames`}</span></label>`; }).join("")
+    || '<div class="muted" style="padding:12px">No datasets yet.</div>';
+  checkCollection();
+  openDialog("dlg-coll");
+}
+$("co-list").onchange = e => {
+  const n = e.target.value;
+  collPicked = e.target.checked ? [...collPicked, n] : collPicked.filter(x => x !== n);
+  checkCollection();
+};
+function collValues() { return {name: collEdit || $("co-name").value.trim(), datasets: collPicked, new: !collEdit}; }
+function checkCollection() {
+  const v = collValues(), busy = !!$("dlg-coll").dataset.busy;
+  const names = new Set((LIST?.datasets || []).map(d => d.name.toLowerCase()));
+  const picked = LIST.datasets.filter(d => v.datasets.includes(d.name));
+  let hint = picked.length ? `${picked.length} dataset${picked.length === 1 ? "" : "s"}, ${picked.reduce((a, d) => a + d.episodes, 0)} episodes before cleaning.`
+    : "Tick the datasets to combine. They must have been recorded at the same frame rate and picture size.", bad = false;
+  if (v.new && !NAME_RE.test(v.name)) { hint = `A name is ${LIST.name_rule}.`; bad = true; }
+  else if (v.new && names.has(v.name.toLowerCase())) { hint = "A dataset with this name already exists: choose another name."; bad = true; }
+  else if (v.new && isCopyName(v.name)) { hint = "Names ending in -clean are for cleaned copies."; bad = true; }
+  else if (v.new) hint += ` Saved in data/grasp_act/${v.name} as LeRobot dataset local/${v.name}.`;
+  $("co-hint").textContent = hint;
+  $("co-hint").className = "hint" + (bad ? " bad" : "");
+  $("co-go").disabled = busy || bad || !v.datasets.length || !!(S && (S.session.open || S.session.starting));
+}
+$("co-name").oninput = checkCollection;
+$("co-name").onkeydown = e => { if (e.key === "Enter" && !$("co-go").disabled) $("co-go").click(); };
+$("b-coll").onclick = () => openCollection(null);
+$("co-go").onclick = async () => {
+  const d = $("dlg-coll"), v = collValues(), label = $("co-go").textContent;
+  d.dataset.busy = "1"; $("co-go").textContent = v.new ? "Creating…" : "Saving…"; $("co-error").textContent = ""; checkCollection();
+  d.querySelector("[data-close]").disabled = true;
+  try {
+    const r = await post("/api/lab/collections", v);
+    toast(`${v.new ? "Created" : "Updated"} collection ${r.name}`, `${r.episodes} episodes, ${r.frames.toLocaleString()} frames from ${v.datasets.join(", ")}.`);
+    delete d.dataset.busy; closeDialog("dlg-coll");
+    showDataset(r.name, null);
+  } catch (e) { $("co-error").textContent = e.message; }
+  finally { delete d.dataset.busy; $("co-go").textContent = label; d.querySelector("[data-close]").disabled = false; if (!d.hidden) checkCollection(); }
+};
 
 // ---------------------------------------------------------------- cleaning: trims and disabled takes
 // Stored on the server beside the recording (cleaning.json) and never applied to it, so it can always
@@ -1054,6 +1187,11 @@ function renderCleaning() {
   $("k-clear").disabled ||= !(ep && ep.trim);
   if (ep) { const [a, b] = keptRange(ep), bar = $("c-trim").firstElementChild;
     bar.style.left = (a / ep.length * 100) + "%"; bar.style.width = ((b - a) / ep.length * 100) + "%"; }
+  ["k-in", "k-out", "k-clear", "k-dis"].forEach(id => { const b = $(id); b.dataset.title ??= b.title;
+    b.title = D.collection ? "Clean this take in the dataset it comes from" : b.dataset.title; });
+  if (D.collection) { ["k-in", "k-out", "k-clear", "k-dis"].forEach(id => $(id).disabled = true);
+    $("t-clean-text").innerHTML = `<span class="dim">Train on it directly: it already uses its datasets' cleaning. To trim or disable a take, open the dataset it comes from.</span>`;
+    $("t-export").hidden = true; return; }
   if (c.is_copy) { $("t-clean-text").textContent = "This is a cleaned copy: edit the original dataset instead."; $("t-export").hidden = true; return; }
   const off = D.episodes.filter(e => e.disabled).length, trimmed = D.episodes.filter(e => e.trim).length;
   const fresh = c.copy_time && c.copy_time >= c.edit_time;
@@ -1116,8 +1254,9 @@ function renderList() {
     : `<span>Episodes</span><span class="count">${n}</span>`;
   if (marked.size) { $("m-clear").onclick = () => { marked.clear(); renderList(); }; $("m-del").onclick = () => askDeleteEpisodes([...marked]); $("m-move").onclick = () => askMoveEpisodes([...marked]); }
   $("eplist").innerHTML = D.episodes.map(e => `<div class="ep${e.index === cur ? " on" : ""}${e.disabled ? " off" : ""}" data-i="${e.index}">
-      <input type="checkbox" aria-label="Select episode ${e.index}" ${marked.has(e.index) ? "checked" : ""}>
-      <button class="go" type="button"><span class="n">${e.index}</span><span class="t">${esc(e.tasks.join(", ") || "—")}</span>${e.disabled ? '<span class="bdg off">off</span>' : ""}${e.trim ? '<span class="bdg trim">trimmed</span>' : ""}${e.perturbed ? '<span class="bdg" title="Recorded with DART noise">DART</span>' : ""}<span class="d">${secs((e.kept_frames ?? e.length) / D.fps)}</span></button></div>`).join("");
+      ${D.collection ? '<span style="width:25px"></span>' : `<input type="checkbox" aria-label="Select episode ${e.index}" ${marked.has(e.index) ? "checked" : ""}>`}
+      <button class="go" type="button"><span class="n">${e.index}</span>${e.source ? `<span class="t mono" title="From ${esc(e.source[0])}, episode ${e.source[1]}">${esc(e.source[0])} · ${e.source[1]}</span>`
+                 : `<span class="t">${esc(e.tasks.join(", ") || "—")}</span>`}${e.disabled ? '<span class="bdg off">off</span>' : ""}${e.trim ? '<span class="bdg trim">trimmed</span>' : ""}${e.perturbed ? '<span class="bdg" title="Recorded with DART noise">DART</span>' : ""}<span class="d">${secs((e.kept_frames ?? e.length) / D.fps)}</span></button></div>`).join("");
   const on = $("eplist").querySelector(".ep.on");
   if (on) on.scrollIntoView({block:"nearest"});
 }
@@ -1139,7 +1278,8 @@ function selectEpisode(i, force = false) {
   cur = i; setHash();
   const ep = D.episodes[i];
   $("v-title").textContent = `Episode ${i}`;
-  $("v-meta").textContent = `· ${secs(ep.duration_s)} · ${ep.length} frames`;
+  $("v-meta").innerHTML = `· ${secs(ep.duration_s)} · ${ep.length} frames` + (ep.source ? ` · from <a class="linkish mono" id="v-src">${esc(ep.source[0])}</a>, episode ${ep.source[1]}` : "");
+  if (ep.source) $("v-src").onclick = () => showDataset(ep.source[0], ep.source[1]);
   $("v-task").textContent = ep.tasks.join(", ");
   $("v-prev").disabled = i === 0; $("v-next").disabled = i === D.episodes.length - 1;
   renderList(); renderStats(); renderBrowseButtons();
@@ -1292,7 +1432,7 @@ $("de-go").onclick = async () => {
 let moving = [], moveKind = "existing";
 const isCopyName = n => n.endsWith("-clean");
 // where episodes can go: readable original recordings other than this one (the server checks they match)
-const moveTargets = () => (LIST?.datasets || []).filter(d => d.name !== D.name && !d.problem && !d.recording && !isCopyName(d.name));
+const moveTargets = () => (LIST?.datasets || []).filter(d => d.name !== D.name && !d.problem && !d.recording && !isCopyName(d.name) && !d.collection);
 function askMoveEpisodes(list) {
   if (!D) return;
   moving = [...new Set(list)].sort((a, b) => a - b);
@@ -1368,6 +1508,7 @@ function renderHub() {
   $("hf-text").innerHTML = !HUB ? '<span class="spin"></span> Checking the Hugging Face login…'
     : HUB.logged_in ? `Logged in as <b style="color:#fff">${esc(HUB.user)}</b>. This pushes <span class="mono" style="color:#fff">${esc(D.name)}</span> (${D.total_episodes} episodes, ${D.size_mb} MB) as a LeRobot dataset.`
       + (D.cleaning.edited && !D.cleaning.is_copy ? ` <span style="color:var(--orange4)">Trims and disabled takes are not applied to this one: upload its cleaned copy for that.</span>` : "")
+      + (D.collection ? ` It is brought up to date with its datasets first. On the Hub it is an ordinary dataset: its videos upload in full, so it trains anywhere without them.` : "")
     : (HUB.problem ? esc(HUB.problem) + ". " : "") + "Log in once with an access token.";
   $("hf-go").disabled = busy || !HUB || !HUB.logged_in || !HUB_RE.test($("hf-repo").value.trim());
 }
@@ -1402,7 +1543,12 @@ $("hf-go").onclick = async () => {
 $("b-deldata").onclick = () => {
   if (!D) return;
   $("dd-name").textContent = D.name;
-  $("dd-text").innerHTML = `This permanently removes <span class="mono" style="color:#fff">${esc(D.path)}</span> (${D.total_episodes} episode${D.total_episodes === 1 ? "" : "s"}, ${D.size_mb} MB) from this computer. Recordings are not in git: this cannot be undone.`;
+  const used = (D.in_collections || []).map(n => `<span class="mono" style="color:#fff">${esc(n)}</span>`).join(", ");
+  $("dd-title").textContent = D.collection ? "Delete collection?" : "Delete dataset from disk?";
+  $("dd-text").innerHTML = D.collection
+    ? `This removes the collection <span class="mono" style="color:#fff">${esc(D.name)}</span>. Its datasets (${D.collection.datasets.map(esc).join(", ")}) are not touched: only the collection's own ${Math.max(0, D.size_mb - D.shared_mb).toFixed(1)} MB go.`
+    : `This permanently removes <span class="mono" style="color:#fff">${esc(D.path)}</span> (${D.total_episodes} episode${D.total_episodes === 1 ? "" : "s"}, ${D.size_mb} MB) from this computer. Recordings are not in git: this cannot be undone.`
+      + (used ? ` It is in the collection${D.in_collections.length === 1 ? "" : "s"} ${used}, which keep${D.in_collections.length === 1 ? "s" : ""} its takes until you edit ${D.in_collections.length === 1 ? "it" : "them"} to leave it out.` : "");
   $("dd-confirm").value = ""; $("dd-go").disabled = true;
   openDialog("dlg-deldata");
 };

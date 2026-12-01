@@ -3,8 +3,8 @@
 Every dataset is a standard LeRobot v3 dataset in data/grasp_act/<name>/ (repo id local/<name>), so
 `lerobot-train` reads it directly. A recording session (`Session`) writes N episodes into one dataset;
 the state machine drives its phases (fsm.Brain._demonstrate). The functions below list the datasets,
-read an episode back for the browser (video window and joint trace), delete episodes or datasets and
-move episodes from one dataset to another.
+read an episode back for the browser (video window and joint trace), delete episodes or datasets,
+move episodes from one dataset to another and combine datasets into collections.
 """
 
 import json
@@ -152,6 +152,7 @@ def set_cleaning(name: str, index: int, disabled=None, trim="keep") -> dict:
     info = _info(path)
     if problem := _problem(path, info):
         raise RuntimeError(problem)
+    _not_collection(name, path, "trim or disable the take in the dataset it comes from")
     episode = next((e for e in _episodes(path, info) if e["index"] == index), None)
     if episode is None:
         raise LookupError(f"{name} has no episode {index}")
@@ -196,60 +197,67 @@ def _dense(value) -> np.ndarray:
     return np.asarray(value)
 
 
-def export_clean(name: str) -> dict:
-    """Write <name>-clean: the enabled episodes, each cut to its trim, as a normal LeRobot v3 dataset.
+def _usable(path: Path, info: dict) -> list[tuple[int, int, int]]:
+    """(episode, first frame, end frame) of every enabled episode of a dataset, cut to its trim."""
+    edits = cleaning(path)
+    return [(e["index"], *_kept_range(edits.get(e["index"]), e["length"]))
+            for e in _episodes(path, info) if not edits.get(e["index"], {}).get("disabled")]
+
+
+def _build(out: Path, parts: list[tuple[Path, dict, list[tuple[int, int, int]]]]) -> int:
+    """Write into `out` a normal LeRobot v3 dataset made of the given episodes, in order: for each source
+    folder (with its info.json), a list of (episode, first frame, end frame). Returns its frame count.
 
     No video is decoded or re-encoded. In a v3 dataset every episode is a time window into a shared
-    video file, so the copy links the original video files and only writes new frame rows and episode
-    windows: disabled takes are left out, a trim moves the window's start and end. Seconds even on the
-    Pi, and the frames are exactly the recorded ones. Joint statistics (used to normalise training) are
-    recomputed from the kept frames; picture statistics are taken from the original episodes.
-    Built in a staging folder and swapped in at the end, so an earlier copy survives a failure.
+    video file, so the new dataset links the source video files it needs (renumbered, as two sources
+    both have a file-000) and only writes new frame rows and episode windows: a trim moves the window's
+    start and end. Seconds even on the Pi, and the frames are exactly the recorded ones. Joint
+    statistics (used to normalise training) are recomputed from the kept frames; picture statistics
+    are taken from the original episodes. Tasks are merged and renumbered; DART marks come along.
     """
     import pandas as pd
     import pyarrow as pa
     import pyarrow.parquet as pq
     from lerobot.datasets.compute_stats import aggregate_stats, compute_episode_stats
-    from lerobot.datasets.io_utils import flatten_dict, write_stats
+    from lerobot.datasets.io_utils import flatten_dict, load_tasks, write_stats, write_tasks
 
-    path = dataset_dir(name)
-    info = _info(path)
-    if problem := _problem(path, info):
-        raise RuntimeError(problem)
-    if name.endswith(CLEAN_SUFFIX):
-        raise ValueError("this is already a cleaned copy: clean the original dataset instead")
-    edits, marks, fps = cleaning(path), perturbed(path), info["fps"]
-    rows_by_index = {e["index"]: e for e in _episodes(path, info)}
-    kept = [i for i in sorted(rows_by_index) if not edits.get(i, {}).get("disabled")]
-    if not kept:
-        raise ValueError("every episode is disabled: nothing to export")
-    cams = [CAMERA + c for c in _cameras(info)]
+    info = parts[0][1]
+    fps, cams = info["fps"], [CAMERA + c for c in _cameras(info)]
     numeric = {k: f for k, f in info["features"].items() if f["dtype"] not in ("video", "image", "string")}
+    per_chunk = info.get("chunks_size", 1000)
+    tasks: dict[str, int] = {}
+    videos: dict[tuple[str, Path, int, int], tuple[int, int]] = {}  # (camera, source, chunk, file): new (chunk, file)
+    new_rows, new_meta, all_stats, marks, total, schema, columns = [], [], [], [], 0, None, None
 
-    episode_meta = pd.concat([pq.read_table(f).to_pandas()
-                              for f in sorted((path / "meta" / "episodes").glob("chunk-*/file-*.parquet"))])
-    episode_meta = episode_meta.set_index("episode_index", drop=False)
-    data_files = sorted((path / "data").glob("chunk-*/file-*.parquet"))
-    schema = pq.read_schema(data_files[0])
-    frames = pd.concat([pq.read_table(f).to_pandas() for f in data_files])
-    frames = frames[frames["episode_index"].isin(kept)].sort_values(["episode_index", "frame_index"])
+    for path, src_info, episodes in parts:
+        if not episodes:
+            continue
+        task_index = {int(row["task_index"]): tasks.setdefault(task, len(tasks))
+                      for task, row in load_tasks(path).iterrows()}
+        episode_meta = pd.concat([pq.read_table(f).to_pandas()
+                                  for f in sorted((path / "meta" / "episodes").glob("chunk-*/file-*.parquet"))])
+        episode_meta = episode_meta.set_index("episode_index", drop=False)
+        columns = columns or list(episode_meta.columns)
+        data_files = sorted((path / "data").glob("chunk-*/file-*.parquet"))
+        schema = schema or pq.read_schema(data_files[0])
+        wanted = {i for i, _, _ in episodes}
+        frames = pd.concat([pq.read_table(f, filters=[("episode_index", "in", sorted(wanted))]).to_pandas()
+                            for f in data_files])
+        by_episode = {i: f.sort_values("frame_index") for i, f in frames.groupby("episode_index")}
+        src_marks = perturbed(path)
 
-    target_name = clean_name(name)
-    target = root() / target_name
-    staging = Path(tempfile.mkdtemp(prefix=f".{target_name}.export-", dir=root()))
-    out = staging / "new"
-    try:
-        new_rows, new_meta, all_stats, total = [], [], [], 0
-        for new_index, old_index in enumerate(kept):
-            length = rows_by_index[old_index]["length"]
-            start, end = _kept_range(edits.get(old_index), length)
-            part = frames[frames["episode_index"] == old_index].iloc[start:end].copy()
+        for old_index, start, end in episodes:
+            new_index = len(new_meta)
+            part = by_episode[old_index].iloc[start:end].copy()
             n = len(part)
             part["episode_index"] = new_index
             part["frame_index"] = np.arange(n)
             part["timestamp"] = (np.arange(n) / fps).astype(np.float32)
             part["index"] = np.arange(total, total + n)
+            part["task_index"] = part["task_index"].map(task_index).astype(np.int64)
             new_rows.append(part)
+            if old_index in src_marks:
+                marks.append(new_index)
 
             stats = compute_episode_stats(
                 {k: np.stack(part[k].to_numpy()) if numeric[k]["shape"] != [1] else part[k].to_numpy()
@@ -265,9 +273,11 @@ def export_clean(name: str) -> dict:
                     "dataset_from_index": total, "dataset_to_index": total + n,
                     "meta/episodes/chunk_index": 0, "meta/episodes/file_index": 0}
             for cam in cams:
+                key = (cam, path, int(old[f"videos/{cam}/chunk_index"]), int(old[f"videos/{cam}/file_index"]))
+                if key not in videos:
+                    videos[key] = divmod(sum(k[0] == cam for k in videos), per_chunk)
                 begin = float(old[f"videos/{cam}/from_timestamp"])
-                meta.update({f"videos/{cam}/chunk_index": int(old[f"videos/{cam}/chunk_index"]),
-                             f"videos/{cam}/file_index": int(old[f"videos/{cam}/file_index"]),
+                meta.update({f"videos/{cam}/chunk_index": videos[key][0], f"videos/{cam}/file_index": videos[key][1],
                              f"videos/{cam}/from_timestamp": begin + start / fps,
                              f"videos/{cam}/to_timestamp": begin + end / fps})
             meta.update({f"stats/{k}": (v.tolist() if isinstance(v, np.ndarray) else v)
@@ -275,36 +285,187 @@ def export_clean(name: str) -> dict:
             new_meta.append(meta)
             total += n
 
-        data_file = out / info["data_path"].format(chunk_index=0, file_index=0)
-        data_file.parent.mkdir(parents=True)
-        pq.write_table(pa.Table.from_pandas(pd.concat(new_rows), schema=schema, preserve_index=False), data_file)
+    data_file = out / info["data_path"].format(chunk_index=0, file_index=0)
+    data_file.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pandas(pd.concat(new_rows), schema=schema, preserve_index=False), data_file)
 
-        meta_file = out / "meta" / "episodes" / "chunk-000" / "file-000.parquet"
-        meta_file.parent.mkdir(parents=True)
-        meta_table = pd.DataFrame(new_meta)[[c for c in episode_meta.columns]]
-        pq.write_table(pa.Table.from_pandas(meta_table, preserve_index=False), meta_file)
+    meta_file = out / "meta" / "episodes" / "chunk-000" / "file-000.parquet"
+    meta_file.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pandas(pd.DataFrame(new_meta)[columns], preserve_index=False), meta_file)
 
-        for video in (path / "videos").rglob("*.mp4"):
-            _link_or_copy(video, out / video.relative_to(path))
-        shutil.copy2(path / "meta" / "tasks.parquet", out / "meta" / "tasks.parquet")
-        write_stats(aggregate_stats(all_stats), out)
-        (out / "meta" / "info.json").write_text(json.dumps(
-            {**info, "total_episodes": len(kept), "total_frames": total, "splits": {"train": f"0:{len(kept)}"}},
-            indent=4))
+    for (cam, path, chunk, file), (new_chunk, new_file) in videos.items():
+        src_info = next(i for p, i, _ in parts if p == path)
+        _link_or_copy(path / src_info["video_path"].format(video_key=cam, chunk_index=chunk, file_index=file),
+                      out / info["video_path"].format(video_key=cam, chunk_index=new_chunk, file_index=new_file))
+    write_tasks(pd.DataFrame({"task_index": list(tasks.values())}, index=pd.Index(list(tasks), name="task")), out)
+    write_stats(aggregate_stats(all_stats), out)
+    (out / "meta" / "info.json").write_text(json.dumps(
+        {**info, "total_episodes": len(new_meta), "total_frames": total, "total_tasks": len(tasks),
+         "splits": {"train": f"0:{len(new_meta)}"}}, indent=4))
+    if marks:
+        _write_perturbed(out, marks)
+    return total
 
-        new_marks = [new for new, old in enumerate(kept) if old in marks]
-        if new_marks:
-            _write_perturbed(out, new_marks)
+
+def export_clean(name: str) -> dict:
+    """Write <name>-clean: the enabled episodes, each cut to its trim, as a normal LeRobot v3 dataset that
+    links the original video files (see _build). Built in a staging folder and swapped in at the end, so
+    an earlier copy survives a failure."""
+    path = dataset_dir(name)
+    info = _info(path)
+    if problem := _problem(path, info):
+        raise RuntimeError(problem)
+    if name.endswith(CLEAN_SUFFIX):
+        raise ValueError("this is already a cleaned copy: clean the original dataset instead")
+    if is_collection(path):
+        raise ValueError("a collection already leaves out disabled takes and applies trims: train on it directly")
+    kept = _usable(path, info)
+    if not kept:
+        raise ValueError("every episode is disabled: nothing to export")
+    edits = cleaning(path)
+
+    target_name = clean_name(name)
+    target = root() / target_name
+    staging = Path(tempfile.mkdtemp(prefix=f".{target_name}.export-", dir=root()))
+    out = staging / "new"
+    try:
+        total = _build(out, [(path, info, kept)])
         (out / "SOURCE.json").write_text(json.dumps(
-            {"source": name, "episodes": kept,
-             "trims": {str(i): edits[i]["trim"] for i in kept if edits.get(i, {}).get("trim")}}, indent=1))
-        if target.exists():
-            target.rename(staging / "old")
-        out.rename(target)
+            {"source": name, "episodes": [i for i, _, _ in kept],
+             "trims": {str(i): edits[i]["trim"] for i, _, _ in kept if edits.get(i, {}).get("trim")}}, indent=1))
+        _swap_in(staging, [(out, target)])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     log.info("exported %s: %d episodes, %d frames", target_name, len(kept), total)
     return {"name": target_name, "episodes": len(kept), "frames": total, "train_command": train_command(target_name)}
+
+
+# ---- collections: several datasets as one, without copying them -------------------------------
+# A collection is a normal LeRobot dataset in data/grasp_act/<name>/ built from other datasets by
+# _build, so lerobot-train and the Hub take it as it is. Its videos are hard links to theirs (no extra
+# disk space): only its frame rows and metadata take room. It uses each dataset as cleaned in the Lab
+# (disabled takes left out, trims applied). collection.json names its datasets and what they looked
+# like when it was built; when one of them has changed since, the Lab rebuilds the collection (in
+# seconds) before showing or uploading it.
+COLLECTION_FILE = "collection.json"  # {"datasets": [names], "built": {name: signature}, "episodes": [[name, episode, start, end]]}
+
+
+def is_collection(path: Path) -> bool:
+    return (path / COLLECTION_FILE).is_file()
+
+
+def _manifest(path: Path) -> dict | None:
+    try:
+        raw = json.loads((path / COLLECTION_FILE).read_text())
+        return {"datasets": list(raw["datasets"]), "built": dict(raw.get("built", {})),
+                "episodes": list(raw.get("episodes", []))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _signature(path: Path) -> list:
+    """Changes whenever the dataset is rewritten (recorded into, episodes deleted or moved), cleaned or
+    re-marked: every one of those writes a new info.json, cleaning.json or dart.json."""
+    out = []
+    for file in (path / "meta" / "info.json", path / CLEAN_FILE, path / DART_FILE):
+        try:
+            st = file.stat()
+            out.append([file.name, st.st_ino, st.st_mtime_ns])
+        except OSError:
+            pass
+    return out
+
+
+def _not_collection(name: str, path: Path, instead: str) -> None:
+    if is_collection(path):
+        raise ValueError(f"{name} is a collection: {instead}")
+
+
+def _collection_parts(name: str, datasets) -> list[tuple[Path, dict, list[tuple[int, int, int]]]]:
+    """The datasets a collection is made of, checked, with the episodes it takes from each."""
+    if not isinstance(datasets, list) or not datasets or not all(isinstance(d, str) for d in datasets):
+        raise ValueError("choose at least one dataset for the collection")
+    if len({d.lower() for d in datasets}) != len(datasets):
+        raise ValueError("a dataset is listed twice")
+    parts = []
+    for d in datasets:
+        if d.lower() == name.lower():
+            raise ValueError("a collection cannot contain itself")
+        path = dataset_dir(d)
+        if is_collection(path):
+            raise ValueError(f"{d} is a collection itself: choose the datasets in it instead")
+        if d.endswith(CLEAN_SUFFIX):
+            raise ValueError(f"{d} is a cleaned copy: choose {d.removesuffix(CLEAN_SUFFIX)} instead (a collection "
+                             "leaves out its disabled takes and applies its trims by itself)")
+        info = _info(path)
+        if problem := _problem(path, info):
+            raise RuntimeError(f"{d}: {problem}")
+        if parts and (differences := _mergeable(parts[0][1], info, d)):
+            raise ValueError(f"{d} was recorded differently from {datasets[0]}, so they cannot be trained on together: "
+                             + "; ".join(differences))
+        parts.append((path, info, _usable(path, info)))
+    if not any(episodes for _, _, episodes in parts):
+        raise ValueError("every episode of these datasets is disabled: nothing to collect")
+    return parts
+
+
+def _write_collection(name: str, datasets: list[str]) -> dict:
+    built = {d: _signature(root() / d) for d in datasets}  # before reading: a change during the build shows as stale
+    parts = _collection_parts(name, datasets)
+    staging = Path(tempfile.mkdtemp(prefix=f".{name}.collect-", dir=root()))
+    out = staging / "new"
+    try:
+        total = _build(out, parts)
+        (out / COLLECTION_FILE).write_text(json.dumps(
+            {"datasets": datasets, "built": built,
+             "episodes": [[d, i, a, b] for d, (_, _, episodes) in zip(datasets, parts) for i, a, b in episodes]},
+            indent=1))
+        _swap_in(staging, [(out, root() / name)])
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    episodes = sum(len(e) for _, _, e in parts)
+    log.info("built collection %s from %s: %d episodes, %d frames", name, datasets, episodes, total)
+    return {"name": name, "episodes": episodes, "frames": total, "train_command": train_command(name)}
+
+
+def save_collection(name: str, datasets, new: bool) -> dict:
+    """Create a collection of these datasets, or (new=False) change which datasets an existing one holds."""
+    check_name(name)
+    if not isinstance(new, bool):
+        raise ValueError("new must be true or false")
+    if new:
+        if name.endswith(CLEAN_SUFFIX):
+            raise ValueError(f"names ending in {CLEAN_SUFFIX} are for cleaned copies")
+        if root().is_dir() and any(p.name.lower() == name.lower() for p in root().iterdir()):
+            raise ValueError(f"a dataset called {name} already exists: choose another name")
+        root().mkdir(parents=True, exist_ok=True)
+    elif not is_collection(dataset_dir(name)):
+        raise ValueError(f"{name} is not a collection")
+    return _write_collection(name, datasets)
+
+
+def collection_status(name: str) -> dict | None:
+    """None for a dataset that is not a collection. `stale`: one of its datasets changed since it was built;
+    `missing`: datasets it names that no longer exist (deleted, or emptied by moving their episodes out)."""
+    manifest = _manifest(root() / name)
+    if manifest is None:
+        return None
+    missing = [d for d in manifest["datasets"] if not (root() / d / "meta" / "info.json").is_file()]
+    stale = any(_signature(root() / d) != manifest["built"].get(d) for d in manifest["datasets"] if d not in missing)
+    return {"datasets": manifest["datasets"], "missing": missing, "stale": stale}
+
+
+def refresh_collection(name: str) -> bool:
+    """Rebuild a collection whose datasets changed since it was built. Returns whether it was rebuilt."""
+    status = collection_status(name)
+    if status is None or not (status["stale"] or status["missing"]):
+        return False
+    if status["missing"]:
+        gone = status["missing"]
+        raise ValueError(f"{', '.join(gone)} {'no longer exists' if len(gone) == 1 else 'no longer exist'}: "
+                         f"edit the collection to leave {'it' if len(gone) == 1 else 'them'} out")
+    _write_collection(name, status["datasets"])
+    return True
 
 
 # ---- Hugging Face Hub -------------------------------------------------------------------------
@@ -341,10 +502,12 @@ def hub_login(token) -> dict:
 
 
 def upload(name: str, repo: str, private: bool) -> dict:
-    """Push one dataset (an original or a -clean copy) to the Hub as a LeRobot dataset."""
+    """Push one dataset (an original, a -clean copy or a collection) to the Hub as a LeRobot dataset. A
+    collection is brought up to date first; its linked videos upload as ordinary files."""
     from lerobot.datasets import LeRobotDataset
 
     path = dataset_dir(name)
+    refresh_collection(name)
     info = _info(path)
     if problem := _problem(path, info):
         raise RuntimeError(problem)
@@ -360,8 +523,22 @@ def upload(name: str, repo: str, private: bool) -> dict:
     return {"repo": repo, "url": f"https://huggingface.co/datasets/{repo}"}
 
 
-def _size_mb(path: Path) -> float:
-    return round(sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 1e6, 1)
+def _sizes_mb(path: Path) -> tuple[float, float]:
+    """(all its files, the part shared with other datasets by hard links), in MB."""
+    total = shared = 0
+    for f in path.rglob("*"):
+        if f.is_file():
+            st = f.stat()
+            total += st.st_size
+            shared += st.st_size if st.st_nlink > 1 else 0
+    return round(total / 1e6, 1), round(shared / 1e6, 1)
+
+
+def _collections() -> dict[str, dict]:
+    """Every collection, by name: its manifest."""
+    if not root().is_dir():
+        return {}
+    return {p.name: m for p in root().iterdir() if NAME.fullmatch(p.name) and (m := _manifest(p)) is not None}
 
 
 def list_datasets(recording: str | None = None) -> list[dict]:
@@ -380,6 +557,7 @@ def list_datasets(recording: str | None = None) -> list[dict]:
             continue
         out.append({"name": path.name, "episodes": info.get("total_episodes", 0),
                     "frames": info.get("total_frames", 0), "recording": path.name == recording,
+                    "collection": is_collection(path),
                     "problem": None if path.name == recording else _problem(path, info),
                     "modified": (path / "meta" / "info.json").stat().st_mtime})
     out.sort(key=lambda d: d["modified"], reverse=True)
@@ -387,7 +565,7 @@ def list_datasets(recording: str | None = None) -> list[dict]:
 
 
 def total_episodes() -> int:
-    return sum(d["episodes"] for d in list_datasets() if not d["problem"])
+    return sum(d["episodes"] for d in list_datasets() if not d["problem"] and not d["collection"])
 
 
 def train_command(name: str) -> str:
@@ -402,20 +580,26 @@ def describe(name: str) -> dict:
     info = _info(path)
     base = {"name": name, "repo_id": repo_id(name), "path": f"data/grasp_act/{name}", "fps": info["fps"],
             "robot_type": info.get("robot_type"), "total_episodes": info.get("total_episodes", 0),
-            "total_frames": info.get("total_frames", 0), "cameras": _cameras(info), "size_mb": _size_mb(path),
+            "total_frames": info.get("total_frames", 0), "cameras": _cameras(info),
+            **dict(zip(("size_mb", "shared_mb"), _sizes_mb(path))),
             # changes whenever the dataset is rewritten: the browser adds it to video addresses
             "version": (path / "meta" / "info.json").stat().st_mtime_ns,
-            "train_command": train_command(name)}
+            "train_command": train_command(name),
+            "collection": collection_status(name),  # None unless this is a collection
+            "in_collections": sorted(c for c, m in _collections().items() if name in m["datasets"])}
     problem = _problem(path, info)
     if problem:
         return {**base, "problem": problem, "episodes": []}
     marked, edits = perturbed(path), cleaning(path)
+    # a collection's episodes say where they come from: [dataset, episode, first frame, end frame]
+    origins = (_manifest(path) or {}).get("episodes", [])
     episodes = []
     for e in _episodes(path, info):
         edit = edits.get(e["index"], {})
         start, end = _kept_range(edit, e["length"])
         episodes.append({**e, "perturbed": e["index"] in marked, "disabled": bool(edit.get("disabled")),
-                         "trim": edit.get("trim"), "kept_frames": end - start})
+                         "trim": edit.get("trim"), "kept_frames": end - start,
+                         **({"source": origins[e["index"]]} if e["index"] < len(origins) else {})})
     usable = [e for e in episodes if not e["disabled"]]
     copy_info = root() / clean_name(name) / "meta" / "info.json"
     changed = [p for p in (path / CLEAN_FILE, path / "meta" / "info.json") if p.is_file()]
@@ -513,6 +697,7 @@ def delete_episodes(name: str, indices: list[int]) -> int:
     info = _info(path)
     if problem := _problem(path, info):
         raise RuntimeError(problem)
+    _not_collection(name, path, "delete the episodes in its datasets, or edit the collection to leave a dataset out")
     total = info["total_episodes"]
     chosen = _chosen(name, indices, total)
     if len(chosen) == total:
@@ -532,19 +717,19 @@ def delete_episodes(name: str, indices: list[int]) -> int:
     return left
 
 
-def _mergeable(target: dict, moving: dict) -> list[str]:
+def _mergeable(target: dict, moving: dict, label: str = "these episodes") -> list[str]:
     """How a target dataset was recorded differently from the episodes moving into it (frame rate, robot,
     joints, picture size): empty if they can share one dataset. Video encoder settings may differ."""
     from lerobot.datasets.feature_utils import features_equal_for_merge
 
     out = []
     if target["fps"] != moving["fps"]:
-        out.append(f"{target['fps']} fps (these episodes: {moving['fps']} fps)")
+        out.append(f"{target['fps']} fps ({label}: {moving['fps']} fps)")
     if target.get("robot_type") != moving.get("robot_type"):
-        out.append(f"robot {target.get('robot_type')} (these episodes: {moving.get('robot_type')})")
+        out.append(f"robot {target.get('robot_type')} ({label}: {moving.get('robot_type')})")
     if not features_equal_for_merge(target["features"], moving["features"]):
         ft, fm = target["features"], moving["features"]
-        out += [f"{k} {ft.get(k, {}).get('shape')} (these episodes: {fm.get(k, {}).get('shape')})"
+        out += [f"{k} {ft.get(k, {}).get('shape')} ({label}: {fm.get(k, {}).get('shape')})"
                 for k in sorted(ft.keys() | fm.keys())
                 if any(ft.get(k, {}).get(f) != fm.get(k, {}).get(f) for f in ("dtype", "shape", "names"))] \
             or ["their recorded features differ"]
@@ -577,6 +762,10 @@ def move_episodes(name: str, indices: list[int], target: str, new: bool) -> dict
     if name.endswith(CLEAN_SUFFIX) or target.endswith(CLEAN_SUFFIX):
         raise ValueError(f"datasets ending in {CLEAN_SUFFIX} are cleaned copies, rewritten by Make cleaned copy: "
                          "move episodes between the original recordings instead")
+    _not_collection(name, path, "move episodes between the datasets in it instead")
+    if is_collection(root() / target):
+        raise ValueError(f"{target} is a collection, made of other datasets: move the episodes into one of those, "
+                         "or add this dataset to the collection")
     target_path = root() / target
     if new:
         if target_path.exists() or any(p.name.lower() == target.lower() for p in root().iterdir()):
@@ -651,6 +840,7 @@ def settings(raw: dict, cfg) -> dict:
         info = _info(path)
         if problem := _problem(path, info):
             raise RuntimeError(problem)
+        _not_collection(name, path, "record into one of its datasets (or a new one, then add it to the collection)")
         _check_compatible(info, cfg)
     dart = raw.get("dart_percent", round(cfg.dart.fraction * 100))
     from_survey = raw.get("from_survey", False)

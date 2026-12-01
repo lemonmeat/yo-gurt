@@ -114,6 +114,31 @@ when the copy is out of date because you edited (or recorded) more since. Making
 copy takes seconds: it links the original video files (no extra disk space, nothing re-encoded) and
 writes only new frame rows, so a trim just moves where each episode starts and ends in the video.
 
+## Collections: several datasets as one (the Lab)
+
+To train on several datasets at once (different scenes, short and long takes), press **New
+collection**, tick the datasets and give it a name. A collection shows up in the Lab like any dataset,
+tagged **COLLECTION**, and `lerobot-train` reads it as one dataset. Training shuffles every frame of it,
+so the takes of all its datasets are mixed in every batch. Each dataset counts in proportion to its
+frames.
+
+- It copies nothing: its videos are hard links to its datasets' own video files, so it only takes the
+  room of its frame rows: under 1 MB for 30 takes, whose videos take about 170 MB.
+- It uses each dataset as you cleaned it: disabled takes are left out and trims are applied. No
+  `-clean` copies are needed, and they cannot be added.
+- When one of its datasets changes (recorded into, cleaned, episodes deleted or moved), the Lab
+  rebuilds the collection the next time you open it, and before every upload. That takes seconds.
+- It is read-only: trim, disable or delete takes in the dataset they come from. Each episode says
+  where it comes from (click the name to go there). **Edit collection** changes which datasets are in
+  it. Deleting a collection never touches its datasets.
+- All its datasets must have been recorded at the same frame rate and picture size.
+- If one of its datasets is deleted, the collection keeps its last build. Edit the collection to
+  leave that dataset out before uploading it.
+
+To train on another machine, copy the collection's folder: `cp -r` and `rsync` copy the linked
+videos as ordinary files, so the copy needs nothing else. An uploaded collection is an ordinary
+LeRobot dataset on the Hub, videos included.
+
 ## Upload to Hugging Face (the Lab)
 
 **Upload to Hugging Face** (under the training command) pushes the dataset on screen to the Hub as a

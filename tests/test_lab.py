@@ -343,6 +343,109 @@ def test_episodes_can_be_moved_to_another_or_a_new_dataset(monkeypatch, data):
     asyncio.run(scenario())
 
 
+def test_collections_combine_cleaned_datasets_without_copying_their_videos(monkeypatch, data):
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        make_dataset(brain.cfg, "a", [12, 15, 18])   # greys 40, 100, 160
+        make_dataset(brain.cfg, "b", [20, 11])       # greys 40, 100
+        make_dataset(brain.cfg, "slow", [10])
+        info = data / "slow" / "meta" / "info.json"
+        info.write_text(info.read_text().replace('"fps": 30', '"fps": 15'))
+        lab._write_perturbed(data / "a", [2])
+        lab.set_cleaning("a", 1, disabled=True)
+        lab.set_cleaning("b", 0, trim=[2, 20])
+
+        async with TestClient(TestServer(make_app(brain.cfg, brain))) as client:
+            async def call(method, path, body=None):
+                response = await client.request(method, path, json=body, headers=AUTH)
+                return response.status, await response.json()
+
+            async def collect(name, datasets, new=True):
+                return await call("POST", "/api/lab/collections", {"name": name, "datasets": datasets, "new": new})
+
+            for name, datasets, words in [("mix", ["a", "slow"], "15 fps"), ("mix", ["a", "nope"], "no dataset"),
+                                          ("mix", ["a", "a"], "twice"), ("mix", [], "at least one"),
+                                          ("b", ["a"], "already exists"), ("mix-clean", ["a"], "cleaned copies")]:
+                status, err = await collect(name, datasets)
+                assert status == 400 and words in err["error"], (name, datasets, err)
+
+            status, done = await collect("mix", ["a", "b"])
+            assert status == 200 and (done["episodes"], done["frames"]) == (4, 12 + 18 + 18 + 11)
+            status, mix = await call("GET", "/api/lab/datasets/mix")
+            assert mix["collection"] == {"datasets": ["a", "b"], "missing": [], "stale": False}
+            assert [e["length"] for e in mix["episodes"]] == [12, 18, 18, 11]
+            assert [e["source"] for e in mix["episodes"]] == [["a", 0, 0, 12], ["a", 2, 0, 18], ["b", 0, 2, 20],
+                                                              ["b", 1, 0, 11]]
+            assert [e["perturbed"] for e in mix["episodes"]] == [False, True, False, False]
+            for frames, grey in zip(shades(data / "mix", mix["episodes"]), (40, 160, 40, 100), strict=True):
+                assert all(abs(g - grey) < 6 for g in frames)
+            # its videos are the datasets' own files, so only the frame rows take room
+            videos = sorted((data / "mix" / "videos").rglob("*.mp4"))
+            assert len(videos) == 2 and all(v.stat().st_nlink > 1 for v in videos)
+            assert {v.stat().st_ino for v in videos} == {(data / d / "videos/observation.images.wrist/chunk-000/"
+                                                                    "file-000.mp4").stat().st_ino for d in ("a", "b")}
+            assert lab.describe("a")["in_collections"] == ["mix"]
+            assert next(d for d in lab.list_datasets() if d["name"] == "mix")["collection"]
+
+            # it trains like any dataset: episode boundaries, action chunks and pictures all line up
+            ds = LeRobotDataset(lab.repo_id("mix"), root=data / "mix",
+                                delta_timestamps={"action": [0, 1 / 30, 2 / 30]})
+            assert ds.num_episodes == 4 and len(ds) == 59
+            assert ds[29]["action"][:, 0].tolist() == [37, 37, 37]  # a's episode 2 ends at action 20 + 17
+            assert ds[29]["action_is_pad"].tolist() == [False, True, True]
+            assert ds[30]["action"][:, 0].tolist() == [2, 3, 4]  # b's episode 0 starts at its trim
+            assert abs(float(ds[30]["observation.images.wrist"].mean()) * 255 - 40) < 6
+            assert abs(float(ds[20]["observation.images.wrist"].mean()) * 255 - 160) < 6
+
+            # a collection is changed through its datasets, never directly
+            for method, path, body, words in [
+                    ("POST", "/api/lab/datasets/mix/delete-episodes", {"episodes": [0]}, "collection"),
+                    ("POST", "/api/lab/datasets/mix/episodes/0/cleaning", {"disabled": True}, "collection"),
+                    ("POST", "/api/lab/datasets/mix/export-clean", {}, "collection"),
+                    ("POST", "/api/lab/datasets/mix/move-episodes", {"episodes": [0], "target": "x", "new": True},
+                     "collection"),
+                    ("POST", "/api/lab/datasets/b/move-episodes", {"episodes": [0], "target": "mix", "new": False},
+                     "collection"),
+                    ("POST", "/api/lab/collections", {"name": "big", "datasets": ["mix", "b"], "new": True},
+                     "collection itself"),
+                    ("POST", "/api/lab/collections", {"name": "b", "datasets": ["a"], "new": False},
+                     "not a collection")]:
+                status, err = await call(method, path, body)
+                assert status == 400 and words in err["error"], (path, err)
+            with pytest.raises(ValueError, match="collection"):
+                lab.settings({"dataset": "mix", "new": False}, brain.cfg)
+
+            # when one of its datasets changes, opening the collection rebuilds it
+            lab.set_cleaning("b", 1, disabled=True)
+            assert lab.collection_status("mix")["stale"]
+            status, mix = await call("GET", "/api/lab/datasets/mix")
+            assert not mix["collection"]["stale"] and [e["length"] for e in mix["episodes"]] == [12, 18, 18]
+
+            # and the cleaned copy of a single dataset, made the same way
+            status, done = await call("POST", "/api/lab/datasets/a/export-clean")
+            assert status == 200 and (done["episodes"], done["frames"]) == (2, 30)
+            clean = lab.describe("a-clean")
+            for frames, grey in zip(shades(data / "a-clean", clean["episodes"]), (40, 160), strict=True):
+                assert all(abs(g - grey) < 6 for g in frames)
+            assert [e["perturbed"] for e in clean["episodes"]] == [False, True]
+
+            # a deleted dataset leaves the last build readable, but it must be edited out before uploading
+            assert (await call("POST", "/api/lab/datasets/a/delete", {"confirm": "a"}))[0] == 200
+            status, mix = await call("GET", "/api/lab/datasets/mix")
+            assert status == 200 and mix["collection"]["missing"] == ["a"] and mix["total_episodes"] == 3
+            status, err = await call("POST", "/api/lab/datasets/mix/upload", {"repo": "me/mix"})
+            assert status == 400 and "a no longer exists" in err["error"]
+            status, done = await collect("mix", ["b"], new=False)
+            assert status == 200 and done["episodes"] == 1
+            assert lab.collection_status("mix") == {"datasets": ["b"], "missing": [], "stale": False}
+            assert (data / "b" / "videos").is_dir() and lab.describe("b")["total_episodes"] == 2  # never touched
+            assert (await call("POST", "/api/lab/datasets/mix/delete", {"confirm": "mix"}))[0] == 200
+            assert lab.describe("b")["total_episodes"] == 2
+            assert not [p for p in data.iterdir() if p.name.startswith(".")]  # the staging folders are gone
+
+    asyncio.run(scenario())
+
+
 def test_wake_clips_and_wrist_images_can_be_tidied(monkeypatch, data):
     root = data.parent  # the temporary data/ folder
     for label, name in [("positive", "20261118-100000-001_yo-gurt.wav"),
