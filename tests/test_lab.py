@@ -285,6 +285,64 @@ def test_episodes_can_be_browsed_and_deleted(monkeypatch, data):
     asyncio.run(scenario())
 
 
+def test_episodes_can_be_moved_to_another_or_a_new_dataset(monkeypatch, data):
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        make_dataset(brain.cfg, "grasps", [12, 15, 18, 9])   # greys 40, 100, 160, 220
+        make_dataset(brain.cfg, "other", [20, 11])           # greys 40, 100
+        make_dataset(brain.cfg, "slow", [10])
+        info = data / "slow" / "meta" / "info.json"
+        info.write_text(info.read_text().replace('"fps": 30', '"fps": 15'))
+        lab._write_perturbed(data / "grasps", [3])
+        lab.set_cleaning("grasps", 1, disabled=True)
+        lab.set_cleaning("other", 0, trim=[2, 20])
+
+        async with TestClient(TestServer(make_app(brain.cfg, brain))) as client:
+            async def move(name, **body):
+                response = await client.post(f"/api/lab/datasets/{name}/move-episodes", json=body, headers=AUTH)
+                return response.status, await response.json()
+
+            for body, words in [({"episodes": [1], "target": "grasps", "new": False}, "different dataset"),
+                                ({"episodes": [1], "target": "other", "new": True}, "already exists"),
+                                ({"episodes": [1], "target": "slow", "new": False}, "15 fps"),
+                                ({"episodes": [1], "target": "nope", "new": False}, "no dataset"),
+                                ({"episodes": [1], "target": "grasps-clean", "new": True}, "cleaned copies"),
+                                ({"episodes": [4], "target": "other", "new": False}, "episodes 0 to 3")]:
+                status, err = await move("grasps", **body)
+                assert status == 400 and words in err["error"], (body, err)
+
+            status, done = await move("grasps", episodes=[3, 1], target="other", new=False)
+            assert status == 200 and done == {"ok": True, "moved": 2, "remaining": 2, "source_removed": False,
+                                              "target": "other", "target_episodes": 4, "first": 2}
+            src, dst = lab.describe("grasps"), lab.describe("other")
+            assert [e["length"] for e in src["episodes"]] == [12, 18]
+            assert [e["length"] for e in dst["episodes"]] == [20, 11, 15, 9]
+            for d, greys in ((src, (40, 160)), (dst, (40, 100, 100, 220))):
+                for frames, grey, e in zip(shades(data / d["name"], d["episodes"]), greys, d["episodes"], strict=True):
+                    assert len(frames) == e["length"] and all(abs(g - grey) < 6 for g in frames)
+            # the DART mark and the disabled take went with their episodes; the target kept its own trim
+            assert [(e["perturbed"], e["disabled"], e["trim"]) for e in dst["episodes"]] == \
+                [(False, False, [2, 20]), (False, False, None), (False, True, None), (True, False, None)]
+            assert not any(e["perturbed"] or e["disabled"] for e in src["episodes"])
+            joints = await (await client.get("/api/lab/datasets/other/episodes/3/joints", headers=AUTH)).json()
+            assert joints["action"][4][0] == 34 and joints["state"][0][0] == 3  # was grasps episode 3
+
+            status, done = await move("grasps", episodes=[1], target="fresh", new=True)
+            assert status == 200 and done["target_episodes"] == 1 and done["remaining"] == 1
+            assert [e["length"] for e in lab.describe("fresh")["episodes"]] == [18]
+
+            status, done = await move("grasps", episodes=[0], target="fresh", new=False)  # its last episode
+            assert status == 200 and done["source_removed"] and done["first"] == 1
+            assert not (data / "grasps").exists()
+            fresh = lab.describe("fresh")
+            assert [e["length"] for e in fresh["episodes"]] == [18, 12]
+            assert [round(sum(f) / len(f)) for f in shades(data / "fresh", fresh["episodes"])] == [160, 40]
+            assert LeRobotDataset(lab.repo_id("fresh"), root=data / "fresh")[18]["action"][0] == 0  # loads for training
+            assert not [p for p in data.iterdir() if p.name.startswith(".")]  # the staging folders are gone
+
+    asyncio.run(scenario())
+
+
 def test_wake_clips_and_wrist_images_can_be_tidied(monkeypatch, data):
     root = data.parent  # the temporary data/ folder
     for label, name in [("positive", "20261118-100000-001_yo-gurt.wav"),

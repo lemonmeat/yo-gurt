@@ -3,7 +3,8 @@
 Every dataset is a standard LeRobot v3 dataset in data/grasp_act/<name>/ (repo id local/<name>), so
 `lerobot-train` reads it directly. A recording session (`Session`) writes N episodes into one dataset;
 the state machine drives its phases (fsm.Brain._demonstrate). The functions below list the datasets,
-read an episode back for the browser (video window and joint trace) and delete episodes or datasets.
+read an episode back for the browser (video window and joint trace), delete episodes or datasets and
+move episodes from one dataset to another.
 """
 
 import json
@@ -459,6 +460,46 @@ def video_file(name: str, camera: str, chunk: int, file: int) -> Path:
     return video
 
 
+def _chosen(name: str, indices, total: int) -> list[int]:
+    if not isinstance(indices, list) or not indices \
+            or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
+        raise ValueError("choose at least one episode")
+    chosen = sorted(set(indices))
+    if chosen[0] < 0 or chosen[-1] >= total:
+        raise ValueError(f"{name} has episodes 0 to {total - 1}")
+    return chosen
+
+
+def _carry_notes(out: Path, sources: list[tuple[Path, dict[int, int]]]) -> None:
+    """Give the dataset written in `out` the DART marks and cleaning edits of the episodes it took from each
+    source folder, renumbered by that source's {old index: new index}."""
+    marks, edits = set(), {}
+    for src, renumber in sources:
+        marks |= {renumber[i] for i in perturbed(src) if i in renumber}
+        edits.update({renumber[i]: e for i, e in cleaning(src).items() if i in renumber})
+    _write_perturbed(out, marks)
+    _write_cleaning(out, edits)
+
+
+def _swap_in(staging: Path, changes: list[tuple[Path | None, Path]]) -> None:
+    """Put each new folder in place of a live one (None: just take the live one away). The old folders go
+    into `staging`, to be deleted with it. All or nothing: if a rename fails, the earlier ones are undone."""
+    undo = []
+    try:
+        for k, (new, live) in enumerate(changes):
+            if live.exists():
+                aside = staging / f"old-{k}"
+                live.rename(aside)
+                undo.append((aside, live))
+            if new is not None:
+                new.rename(live)
+                undo.append((live, new))
+    except OSError:
+        for src, dst in reversed(undo):
+            src.rename(dst)
+        raise
+
+
 def delete_episodes(name: str, indices: list[int]) -> int:
     """Remove episodes; the ones after them are renumbered. Returns how many episodes are left.
 
@@ -473,33 +514,108 @@ def delete_episodes(name: str, indices: list[int]) -> int:
     if problem := _problem(path, info):
         raise RuntimeError(problem)
     total = info["total_episodes"]
-    if not indices or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
-        raise ValueError("choose at least one episode")
-    chosen = sorted(set(indices))
-    if chosen[0] < 0 or chosen[-1] >= total:
-        raise ValueError(f"{name} has episodes 0 to {total - 1}")
+    chosen = _chosen(name, indices, total)
     if len(chosen) == total:
         raise ValueError("those are all of its episodes: delete the whole dataset instead")
     staging = Path(tempfile.mkdtemp(prefix=f".{name}.delete-", dir=root()))
     try:
         lerobot_delete(LeRobotDataset(repo_id(name), root=path), chosen, output_dir=staging / "kept",
                        repo_id=repo_id(name))
-        # the episodes after a deleted one move down: renumber the DART marks the same way
+        # the episodes after a deleted one move down: renumber the DART marks and cleaning edits the same way
         kept = [i for i in range(total) if i not in set(chosen)]
-        _write_perturbed(staging / "kept", [new for new, old in enumerate(kept) if old in perturbed(path)])
-        old_edits = cleaning(path)
-        _write_cleaning(staging / "kept", {new: old_edits[old] for new, old in enumerate(kept) if old in old_edits})
-        path.rename(staging / "old")
-        try:
-            (staging / "kept").rename(path)
-        except OSError:
-            (staging / "old").rename(path)
-            raise
+        _carry_notes(staging / "kept", [(path, {old: new for new, old in enumerate(kept)})])
+        _swap_in(staging, [(staging / "kept", path)])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     left = _info(path)["total_episodes"]
     log.info("deleted episodes %s from %s; %d left", chosen, name, left)
     return left
+
+
+def _mergeable(target: dict, moving: dict) -> list[str]:
+    """How a target dataset was recorded differently from the episodes moving into it (frame rate, robot,
+    joints, picture size): empty if they can share one dataset. Video encoder settings may differ."""
+    from lerobot.datasets.feature_utils import features_equal_for_merge
+
+    out = []
+    if target["fps"] != moving["fps"]:
+        out.append(f"{target['fps']} fps (these episodes: {moving['fps']} fps)")
+    if target.get("robot_type") != moving.get("robot_type"):
+        out.append(f"robot {target.get('robot_type')} (these episodes: {moving.get('robot_type')})")
+    if not features_equal_for_merge(target["features"], moving["features"]):
+        ft, fm = target["features"], moving["features"]
+        out += [f"{k} {ft.get(k, {}).get('shape')} (these episodes: {fm.get(k, {}).get('shape')})"
+                for k in sorted(ft.keys() | fm.keys())
+                if any(ft.get(k, {}).get(f) != fm.get(k, {}).get(f) for f in ("dtype", "shape", "names"))] \
+            or ["their recorded features differ"]
+    return out
+
+
+def move_episodes(name: str, indices: list[int], target: str, new: bool) -> dict:
+    """Move episodes into another dataset, after its own episodes, or into a new dataset made for them.
+    The episodes left behind are renumbered; moving every episode out removes the source dataset.
+
+    LeRobot splits the source into a moved part and a kept part (re-encoding only video files that mix
+    the two), then, for an existing target, merges the moved part after the target's episodes. All of it
+    is written in a staging folder and swapped in at the end, so a failure leaves both datasets as they were.
+    DART marks and cleaning edits travel with their episodes.
+    """
+    from lerobot.datasets import LeRobotDataset
+    from lerobot.datasets.dataset_tools import merge_datasets, split_dataset
+
+    path = dataset_dir(name)
+    info = _info(path)
+    if problem := _problem(path, info):
+        raise RuntimeError(problem)
+    total = info["total_episodes"]
+    chosen = _chosen(name, indices, total)
+    check_name(target)
+    if not isinstance(new, bool):
+        raise ValueError("new must be true or false")
+    if target.lower() == name.lower():
+        raise ValueError("choose a different dataset to move them into")
+    if name.endswith(CLEAN_SUFFIX) or target.endswith(CLEAN_SUFFIX):
+        raise ValueError(f"datasets ending in {CLEAN_SUFFIX} are cleaned copies, rewritten by Make cleaned copy: "
+                         "move episodes between the original recordings instead")
+    target_path = root() / target
+    if new:
+        if target_path.exists() or any(p.name.lower() == target.lower() for p in root().iterdir()):
+            raise ValueError(f"a dataset called {target} already exists: choose another name, or move into it")
+        before = 0
+    else:
+        target_path = dataset_dir(target)
+        target_info = _info(target_path)
+        if problem := _problem(target_path, target_info):
+            raise RuntimeError(f"{target}: {problem}")
+        if differences := _mergeable(target_info, info):
+            raise ValueError(f"{target} was recorded differently, so these episodes cannot join it: "
+                             + "; ".join(differences) + ". Move them into a new dataset instead.")
+        before = target_info["total_episodes"]
+
+    kept = [i for i in range(total) if i not in set(chosen)]
+    staging = Path(tempfile.mkdtemp(prefix=f".{name}.move-", dir=root()))
+    try:
+        parts = split_dataset(LeRobotDataset(repo_id(name), root=path),
+                              {"moved": chosen, **({"kept": kept} if kept else {})}, output_dir=staging)
+        notes = [(path, {old: before + new_index for new_index, old in enumerate(chosen)})]
+        if new:
+            result = staging / "moved"
+        else:
+            result = staging / "merged"
+            merge_datasets([LeRobotDataset(repo_id(target), root=target_path), parts["moved"]], repo_id(target),
+                           output_dir=result)
+            notes.insert(0, (target_path, {i: i for i in range(before)}))
+        _carry_notes(result, notes)
+        if kept:
+            _carry_notes(staging / "kept", [(path, {old: new_index for new_index, old in enumerate(kept)})])
+        _swap_in(staging, [(result, target_path), (staging / "kept" if kept else None, path)])
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    target_total = _info(target_path)["total_episodes"]
+    log.info("moved episodes %s from %s to %s (%s); %d left there, %d in %s", chosen, name, target,
+             "new" if new else "appended", len(kept), target_total, target)
+    return {"moved": len(chosen), "remaining": len(kept), "source_removed": not kept, "target": target,
+            "target_episodes": target_total, "first": before}
 
 
 def delete_dataset(name: str) -> None:

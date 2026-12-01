@@ -78,7 +78,7 @@
   .lhead { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--g800); min-height:41px;
            font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--g500); }
   .lhead .count { margin-left:auto; color:var(--g600); font-variant-numeric:tabular-nums; }
-  .lhead .sel { text-transform:none; letter-spacing:0; color:var(--g300); font-size:12px; }
+  .lhead .sel { text-transform:none; letter-spacing:0; color:var(--g300); font-size:12px; white-space:nowrap; }
   #eplist { max-height:calc(100vh - 300px); overflow-y:auto; }
   .ep { display:flex; align-items:center; border-bottom:1px solid var(--g900); }
   .ep:last-child { border-bottom:0; }
@@ -290,6 +290,7 @@
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></symbol>
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 5v14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
 </svg>
@@ -592,6 +593,31 @@
     <div class="foot">
       <button class="btn cancel" data-close>Keep</button>
       <button class="btn solid-red" id="de-go">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="dlg-move" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mv-title">
+    <h3 id="mv-title">Move episodes</h3>
+    <p id="mv-text"></p>
+    <div class="seg" id="mv-kind" role="radiogroup" aria-label="Where to">
+      <button type="button" data-kind="existing" role="radio">Into an existing dataset</button>
+      <button type="button" data-kind="new" role="radio">Into a new dataset</button>
+    </div>
+    <div id="mv-existing-row">
+      <label class="f" for="mv-target">Dataset</label>
+      <select class="picker" id="mv-target" style="width:100%"></select>
+    </div>
+    <div id="mv-new-row">
+      <label class="f" for="mv-name">New dataset name</label>
+      <input type="text" id="mv-name" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="hint" id="mv-hint"></div>
+    <div class="hint bad" id="mv-error"></div>
+    <div class="foot">
+      <button class="btn cancel" data-close>Cancel</button>
+      <button class="btn solid-red" id="mv-go">Move</button>
     </div>
   </div>
 </div>
@@ -1084,10 +1110,11 @@ $("t-export").onclick = async () => {
 function renderList() {
   const n = D.episodes.length;
   $("lhead").innerHTML = marked.size
-    ? `<span class="sel">${marked.size} selected</span><button class="btn sm ghost" id="m-clear">Clear</button>
-       <button class="btn sm danger" id="m-del" style="margin-left:auto"><svg class="i s"><use href="#i-trash"/></svg>Delete</button>`
+    ? `<span class="sel">${marked.size} selected</span><button class="btn sm icon ghost" id="m-clear" aria-label="Clear selection" title="Clear selection"><svg class="i s"><use href="#i-x"/></svg></button>
+       <button class="btn sm" id="m-move" style="margin-left:auto" title="Move the selected episodes into another dataset or a new one"><svg class="i s"><use href="#i-move"/></svg>Move</button>
+       <button class="btn sm danger" id="m-del"><svg class="i s"><use href="#i-trash"/></svg>Delete</button>`
     : `<span>Episodes</span><span class="count">${n}</span>`;
-  if (marked.size) { $("m-clear").onclick = () => { marked.clear(); renderList(); }; $("m-del").onclick = () => askDeleteEpisodes([...marked]); }
+  if (marked.size) { $("m-clear").onclick = () => { marked.clear(); renderList(); }; $("m-del").onclick = () => askDeleteEpisodes([...marked]); $("m-move").onclick = () => askMoveEpisodes([...marked]); }
   $("eplist").innerHTML = D.episodes.map(e => `<div class="ep${e.index === cur ? " on" : ""}${e.disabled ? " off" : ""}" data-i="${e.index}">
       <input type="checkbox" aria-label="Select episode ${e.index}" ${marked.has(e.index) ? "checked" : ""}>
       <button class="go" type="button"><span class="n">${e.index}</span><span class="t">${esc(e.tasks.join(", ") || "—")}</span>${e.disabled ? '<span class="bdg off">off</span>' : ""}${e.trim ? '<span class="bdg trim">trimmed</span>' : ""}${e.perturbed ? '<span class="bdg" title="Recorded with DART noise">DART</span>' : ""}<span class="d">${secs((e.kept_frames ?? e.length) / D.fps)}</span></button></div>`).join("");
@@ -1259,6 +1286,76 @@ $("de-go").onclick = async () => {
     await loadDatasets();
   } catch (e) { toast("Episodes not deleted", e.message, true); }
   finally { delete d.dataset.busy; $("de-go").disabled = false; $("de-go").textContent = "Delete"; d.querySelector("[data-close]").disabled = false; closeDialog("dlg-delep"); }
+};
+
+// ---------------------------------------------------------------- moving episodes to another dataset
+let moving = [], moveKind = "existing";
+const isCopyName = n => n.endsWith("-clean");
+// where episodes can go: readable original recordings other than this one (the server checks they match)
+const moveTargets = () => (LIST?.datasets || []).filter(d => d.name !== D.name && !d.problem && !d.recording && !isCopyName(d.name));
+function askMoveEpisodes(list) {
+  if (!D) return;
+  moving = [...new Set(list)].sort((a, b) => a - b);
+  const targets = moveTargets();
+  $("mv-title").textContent = moving.length === 1 ? `Move episode ${moving[0]}` : `Move ${moving.length} episodes`;
+  $("mv-target").innerHTML = targets.map(d => `<option value="${esc(d.name)}">${esc(d.name)} — ${d.episodes} episode${d.episodes === 1 ? "" : "s"}</option>`).join("");
+  $("mv-kind").querySelector('[data-kind="existing"]').disabled = !targets.length;
+  if (!targets.length) moveKind = "new";
+  $("mv-name").value = `${D.name.slice(0, 58)}-moved`;
+  $("mv-error").textContent = "";
+  checkMove();
+  openDialog("dlg-move");
+  (moveKind === "new" ? $("mv-name") : $("mv-target")).focus();
+}
+function moveValues() {
+  return moveKind === "new" ? {target:$("mv-name").value.trim(), new:true} : {target:$("mv-target").value, new:false};
+}
+function checkMove() {
+  const v = moveValues(), busy = !!$("dlg-move").dataset.busy;
+  $("mv-kind").querySelectorAll("button").forEach(b => { const on = b.dataset.kind === moveKind; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
+  const one = moving.length === 1, all = moving.length >= D.total_episodes, src = `<span class="mono" style="color:#fff">${esc(D.name)}</span>`;
+  $("mv-text").innerHTML = `Episode${one ? "" : "s"} <b style="color:#fff">${moving.join(", ")}</b> leave${one ? "s" : ""} ${src}
+    ${v.new ? "for a new dataset" : "and join the end of another dataset"}. Trims, disabled takes and DART marks go with ${one ? "it" : "them"}.
+    ${all ? `${one ? "It is" : "These are"} all the episodes in ${src}, so ${src} is removed once ${one ? "it has" : "they have"} moved.`
+          : `The episodes after ${one ? "it" : "them"} move up to close the gap${one ? "" : "s"}, so their numbers change.
+             Video files shared with episodes that stay are re-encoded, which can take a little while.`}`;
+  $("mv-existing-row").hidden = moveKind !== "existing";
+  $("mv-new-row").hidden = moveKind !== "new";
+  let hint = "", bad = false;
+  if (v.new) {
+    const names = new Set((LIST?.datasets || []).map(d => d.name.toLowerCase()));
+    if (!NAME_RE.test(v.target)) { hint = `A name is ${LIST.name_rule}.`; bad = true; }
+    else if (names.has(v.target.toLowerCase())) { hint = "A dataset with this name already exists: choose Into an existing dataset instead."; bad = true; }
+    else if (isCopyName(v.target)) { hint = "Names ending in -clean are for cleaned copies."; bad = true; }
+    else hint = `Saved in data/grasp_act/${v.target} as LeRobot dataset local/${v.target}, as episodes 0–${moving.length - 1}.`;
+  } else if (v.target) {
+    const t = LIST.datasets.find(d => d.name === v.target);
+    hint = `They become episodes ${t.episodes}–${t.episodes + moving.length - 1} of ${v.target}. It must have been recorded at the same frame rate and picture size.`;
+  }
+  $("mv-hint").textContent = hint;
+  $("mv-hint").className = "hint" + (bad ? " bad" : "");
+  $("mv-go").disabled = busy || bad || !v.target || !!(S && (S.session.open || S.session.starting));
+}
+$("mv-kind").onclick = e => { const b = e.target.closest("button"); if (!b || b.disabled) return; moveKind = b.dataset.kind; checkMove(); };
+$("mv-target").onchange = checkMove;
+$("mv-name").oninput = checkMove;
+$("mv-name").onkeydown = e => { if (e.key === "Enter" && !$("mv-go").disabled) $("mv-go").click(); };
+$("mv-go").onclick = async () => {
+  const d = $("dlg-move"), name = D.name, list = moving, v = moveValues();
+  d.dataset.busy = "1"; $("mv-go").textContent = "Moving…"; $("mv-error").textContent = ""; checkMove();
+  d.querySelector("[data-close]").disabled = true;
+  try {
+    const r = await post(`/api/lab/datasets/${enc(name)}/move-episodes`, {episodes:list, ...v});
+    toast(`Moved ${list.length === 1 ? `episode ${list[0]}` : `${list.length} episodes`} to ${r.target}`,
+          r.source_removed ? `${name} had no episodes left, so it was removed. ${r.target} now has ${r.target_episodes}.`
+                           : `${name} now has ${r.remaining} episode${r.remaining === 1 ? "" : "s"}; ${r.target} has ${r.target_episodes}.`);
+    marked = new Set();
+    // stay on the source while it has episodes; follow them to the target when it is gone
+    wanted = r.source_removed ? {name:r.target, episode:r.first} : {name, episode:Math.min(list[0], r.remaining - 1)};
+    delete d.dataset.busy; closeDialog("dlg-move");
+    await loadDatasets();
+  } catch (e) { $("mv-error").textContent = e.message; }
+  finally { delete d.dataset.busy; $("mv-go").textContent = "Move"; d.querySelector("[data-close]").disabled = false; if (!d.hidden) checkMove(); }
 };
 
 // ---------------------------------------------------------------- upload to the Hugging Face Hub

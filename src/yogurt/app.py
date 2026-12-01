@@ -417,6 +417,14 @@ def make_app(cfg, brain: Brain) -> web.Application:
         brain.say(f"Lab: deleted episode(s) {sorted(set(episodes))} from {name}; {left} left")
         return web.json_response({"ok": True, "remaining": left})
 
+    @routes.post("/api/lab/datasets/{name}/move-episodes")
+    async def lab_move_episodes(request):
+        name, body = request.match_info["name"], await request.json()
+        result = await rewrite(name, lab.move_episodes, body.get("episodes"), body.get("target"), body.get("new"))
+        brain.say(f"Lab: moved episode(s) {sorted(set(body['episodes']))} from {name} to "
+                  f"{'new dataset ' if body['new'] else ''}{result['target']}; {result['remaining']} left in {name}")
+        return web.json_response({"ok": True, **result})
+
     @routes.post("/api/lab/datasets/{name}/episodes/{index:\\d+}/cleaning")
     async def lab_cleaning(request):
         """Disable/enable an episode or set its trim. Stored beside the recording, never applied to it."""
