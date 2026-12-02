@@ -57,6 +57,9 @@ def draw_base(frame: np.ndarray, brain) -> np.ndarray:
     def column(pan: float) -> int:  # where a pan angle is in this picture: the camera turns with the arm
         return int(vision.column_for(brain.bearing_for(pan), width, brain.cfg.cameras.base.hfov_deg))
 
+    if brain.state == "GRASP":
+        _label(img, "face tracking paused while grasping (the CPU is for ACT)", 10, 22, GREY)
+
     request = brain.request
     others = {p.id for p in request.others}
     for face in brain.faces.visible(1.0):

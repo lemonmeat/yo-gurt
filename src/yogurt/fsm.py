@@ -273,11 +273,14 @@ class Brain:
                 self._task.cancel()
 
     async def _watch(self) -> None:
-        """Background perception: follow faces on the base camera, feed the image recorder."""
+        """Background perception: follow faces on the base camera, feed the image recorder.
+
+        Faces are not looked for in Grasp: the ACT policy (or a Lab recording) needs the CPU, and nobody's
+        face is needed then. Remembered faces are recognised again when Grasp ends."""
         seen_base = seen_wrist = 0.0
         while True:
             await asyncio.sleep(0.03)
-            if self.base.stamp != seen_base and (frame := self.base.read()) is not None:
+            if self.state != "GRASP" and self.base.stamp != seen_base and (frame := self.base.read()) is not None:
                 seen_base = self.base.stamp
                 taken = seen_base - self.cfg.base_camera.latency_s
                 await asyncio.to_thread(self.faces.update, frame, lambda bearing, at=taken: self.to_pan(bearing, at))
