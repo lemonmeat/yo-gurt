@@ -16,6 +16,8 @@ import logging
 import os
 import threading
 import time
+from bisect import bisect_left
+from collections import deque
 from pathlib import Path
 
 from . import config
@@ -156,6 +158,7 @@ class Arm:
         self.pos = dict.fromkeys(JOINTS, 0.0)       # measured
         self.cmd = dict(self.pos)                    # what the servos are being told right now
         self.target = dict(self.pos)                 # where cmd is heading
+        self.pan_log: deque = deque(maxlen=900)      # (time, measured shoulder_pan): the last ~30 s
         self.speed = cfg.arm.speed_dps
         self.health: dict[str, dict] = {}
         self.port: str | None = None
@@ -262,6 +265,16 @@ class Arm:
                 "target": {j: round(v, 1) for j, v in self.target.items()},
             }
 
+    def pan_at(self, t: float) -> float:
+        """Where shoulder_pan was at a past time.monotonic() moment (the reading closest to it). The base
+        camera and its microphones turn with this joint, so this says where they were facing."""
+        with self._lock:
+            if not self.pan_log:
+                return self.pos["shoulder_pan"]
+            i = bisect_left(self.pan_log, t, key=lambda entry: entry[0])
+            near = [self.pan_log[j] for j in (i - 1, i) if 0 <= j < len(self.pan_log)]
+            return min(near, key=lambda entry: abs(entry[0] - t))[1]
+
     # ---- control loop -----------------------------------------------------------------------
 
     def _step(self, dt: float) -> None:
@@ -287,6 +300,7 @@ class Arm:
             try:
                 with self._lock:
                     self.pos = self.bus.read_positions()
+                    self.pan_log.append((started, self.pos["shoulder_pan"]))
                     if self.torque:
                         self._step(period)
                         self.bus.write_goals(self.cmd)

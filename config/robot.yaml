@@ -13,10 +13,15 @@ arm:
   max_temp_c: 62          # release torque if any servo gets this hot
   max_temp_reads: 3       # ... on this many health reads in a row (one a second): one bad reading is not a fault
 
-# How the base camera (and its microphones) sit relative to the arm.
+# How the base camera (and its microphones) sit relative to the arm. The camera is mounted on the pan
+# joint and turns with shoulder_pan, so faces and voices are kept as pan angles (where the arm would
+# point at them), worked out from the arm's pan at the moment each frame or sound was captured.
 base_camera:
-  yaw_deg: 0              # shoulder_pan angle at which the arm points where the base camera looks
+  yaw_deg: 0              # how far the camera looks from where the arm points: its axis is at shoulder_pan + yaw_deg
   pan_sign: 1             # +1: something on the right of the base picture needs a larger pan angle
+  latency_s: 0.1          # a frame reaches the program about this long after it was taken
+  rejoin_deg: 15          # a face back within this many degrees of where a face was last seen is that person again ...
+  forget_s: 300           # ... if it was seen in the last this many seconds
 
 mic:
   spacing_m: 0.06         # distance between the two microphone holes on the base camera
@@ -33,7 +38,7 @@ listen:
   end_silence_s: 0.9      # this much quiet ends the command
   max_command_s: 8
   follow_speed_dps: 60    # how fast the arm turns to face the voice
-  audio_sigma_deg: 20     # how far a face may sit from the audio bearing and still be the speaker
+  audio_sigma_deg: 20     # how far a face may sit from the voice's direction and still be the speaker
 
 check:
   pan_min_deg: -90        # sweep range, as in Movement_mvp.py
@@ -82,7 +87,7 @@ handoff:
   threshold: 0.6          # P(grabbed) needed ...
   hold_s: 0.4             # ... for this long before letting go
   release_wait_s: 1.5     # keep still after opening, so the cup is clear before retracting
-  max_face_shift_deg: 30  # a face this close to the remembered bearing is the same person
+  max_face_shift_deg: 30  # if the target's own face is not in view, the nearest face this close to where they were
   # The hand-off model looks at a square of the wrist picture around the cup, not the whole frame: the
   # fingers on the cup get more detail and people in the background drop out. The wrist video draws it
   # (in Handoff and Safe Stop) as the "hand-off crop" box. Pictures are saved whole, so changing this

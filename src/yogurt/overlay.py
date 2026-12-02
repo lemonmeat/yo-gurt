@@ -54,8 +54,8 @@ def draw_base(frame: np.ndarray, brain) -> np.ndarray:
     img, scale = _shrink(frame)
     height, width = img.shape[:2]
 
-    def column(bearing: float) -> int:
-        return int(vision.column_for(bearing, width, brain.cfg.cameras.base.hfov_deg))
+    def column(pan: float) -> int:  # where a pan angle is in this picture: the camera turns with the arm
+        return int(vision.column_for(brain.bearing_for(pan), width, brain.cfg.cameras.base.hfov_deg))
 
     request = brain.request
     others = {p.id for p in request.others}
@@ -72,21 +72,21 @@ def draw_base(frame: np.ndarray, brain) -> np.ndarray:
         cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
         if target:
             cv2.rectangle(img, (x - 5, y - 5), (x + w + 5, y + h + 5), YELLOW, 2)
-        _label(img, f"#{face.id} {role}{' = TARGET' if target else ''} {face.bearing:+.0f} deg", x, y - 8, colour)
+        _label(img, f"#{face.id} {role}{' = TARGET' if target else ''} pan {face.pan:+.0f}", x, y - 8, colour)
         cv2.rectangle(img, (x, y + h + 4), (x + int(w * min(1.0, face.mouth * 8)), y + h + 10), colour, -1)
         _label(img, "mouth", x + w + 6, y + h + 12, colour, 0.4)
 
     if (voice := brain.view.get("voice")) is not None:
         cv2.line(img, (column(voice), 0), (column(voice), height), MAGENTA, 2)
-        _label(img, f"voice {voice:+.0f} deg", column(voice) + 6, height - 30, MAGENTA)
+        _label(img, f"voice pan {voice:+.0f}", column(voice) + 6, height - 30, MAGENTA)
     if request.target is not None and brain.state in ("CHECK", "GRASP", "VERIFY", "HANDOFF"):
-        x = column(request.target.bearing)
+        x = column(request.target.pan)
         cv2.drawMarker(img, (x, height - 60), YELLOW, cv2.MARKER_TRIANGLE_DOWN, 22, 2)
-        _label(img, f"hand-off target {request.target.bearing:+.0f} deg", x + 14, height - 56, YELLOW)
+        _label(img, f"hand-off target pan {request.target.pan:+.0f}", x + 14, height - 56, YELLOW)
     # Where the arm points, in this camera's terms.
-    aim = (brain.arm.pos["shoulder_pan"] - brain.cfg.base_camera.yaw_deg) * brain.cfg.base_camera.pan_sign
-    cv2.drawMarker(img, (column(aim), height - 12), ORANGE, cv2.MARKER_TRIANGLE_UP, 20, 2)
-    _label(img, "arm", column(aim) + 14, height - 6, ORANGE, 0.45)
+    aim = column(brain.arm.pos["shoulder_pan"])
+    cv2.drawMarker(img, (aim, height - 12), ORANGE, cv2.MARKER_TRIANGLE_UP, 20, 2)
+    _label(img, "arm", aim + 14, height - 6, ORANGE, 0.45)
     return img
 
 

@@ -87,13 +87,14 @@ def make_app(cfg, brain: Brain) -> web.Application:
     def person(p) -> dict | None:
         if p is None:
             return None
-        return {"id": p.id, "bearing": round(p.bearing, 1), "pan": round(brain.pan_for(p.bearing), 1)}
+        return {"id": p.id, "pan": round(p.pan, 1)}
 
     @routes.get("/api/status")
     async def status(request):
         r = brain.request
-        faces = [{"id": f.id, "bearing": round(f.bearing, 1), "pan": round(brain.pan_for(f.bearing), 1),
-                  "mouth": round(f.mouth, 3)} for f in brain.faces.visible(1.0)]
+        now = time.monotonic()  # every remembered face; "age" = seconds since it was last in view
+        faces = [{"id": f.id, "pan": round(f.pan, 1), "mouth": round(f.mouth, 3), "age": round(now - f.seen, 1)}
+                 for f in brain.faces.known()]
         voice = brain.view.get("voice")
         mic = brain.mic
         mic_note = mic.error
@@ -114,7 +115,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "target": person(r.target), "yogurt_pan": r.yogurt_pan, "attempts": r.attempts,
             },
             "faces": faces,
-            "voice_pan": None if voice is None else round(brain.pan_for(voice), 1),
+            "voice_pan": None if voice is None else round(voice, 1),
             "view": {k: v for k, v in brain.view.items() if isinstance(v, (int, float))},
             "models": brain.models,
             "hardware": {

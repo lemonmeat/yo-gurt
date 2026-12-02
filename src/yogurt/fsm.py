@@ -20,6 +20,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from . import audio, config, dart, infer, lab, vision
 from .arm import BODY, Arm, ArmError
 from .collect import ImageCapture
@@ -35,7 +37,7 @@ YOGURT_LABELS = ["yogurt", "cup", "bowl"]  # "yogurt" from our fine-tuned detect
 @dataclass
 class Person:
     id: int | None      # face-tracker id, None if only a direction is known
-    bearing: float      # degrees from the base camera's axis, positive = right
+    pan: float          # shoulder_pan angle that points the arm at them
 
 
 @dataclass
@@ -59,7 +61,7 @@ class Request:
 class Brain:
     def __init__(self, cfg, arm: Arm, mic: audio.Mic, wrist, base):
         self.cfg, self.arm, self.mic, self.wrist, self.base = cfg, arm, mic, wrist, base
-        self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg)
+        self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg, cfg.base_camera.forget_s, cfg.base_camera.rejoin_deg)
         self.asr = audio.Transcriber(cfg)
         self.session = lab.Session(cfg)
         self.capture = ImageCapture()
@@ -277,7 +279,8 @@ class Brain:
             await asyncio.sleep(0.03)
             if self.base.stamp != seen_base and (frame := self.base.read()) is not None:
                 seen_base = self.base.stamp
-                await asyncio.to_thread(self.faces.update, frame)
+                taken = seen_base - self.cfg.base_camera.latency_s
+                await asyncio.to_thread(self.faces.update, frame, lambda bearing, at=taken: self.to_pan(bearing, at))
             if self.wrist.stamp != seen_wrist and (frame := self.wrist.read()) is not None:
                 seen_wrist = self.wrist.stamp
                 self.capture.offer(frame)
@@ -295,14 +298,27 @@ class Brain:
             pose.pop("gripper")
         return pose
 
-    def pan_for(self, bearing: float) -> float:
-        """Shoulder angle that points the arm along a base-camera bearing."""
-        return self.cfg.base_camera.yaw_deg + self.cfg.base_camera.pan_sign * bearing
+    def to_pan(self, bearing: float, at: float) -> float:
+        """Shoulder angle that points the arm along a base-camera bearing measured at time `at`. The camera
+        turns with shoulder_pan, so the same bearing means a different direction for every arm position."""
+        cam = self.cfg.base_camera
+        return self.arm.pan_at(at) + cam.yaw_deg + cam.pan_sign * bearing
+
+    def bearing_for(self, pan: float) -> float:
+        """Where a pan angle is in the base camera's picture now (the inverse of to_pan)."""
+        cam = self.cfg.base_camera
+        return (pan - self.arm.pos["shoulder_pan"] - cam.yaw_deg) * cam.pan_sign
+
+    def voice_pan(self, since: float) -> float | None:
+        """Where the voice came from since a moment in the past, as a pan angle: the median over the speech
+        blocks, each placed using where the microphones (on the base camera) faced when it was heard."""
+        pans = [self.to_pan(bearing, t) for t, bearing in self.mic.voices(since)]
+        return float(np.median(pans)) if len(pans) >= 3 else None
 
     def _person_name(self, person: Person | None) -> str:
         if person is None:
             return "nobody"
-        return (f"face #{person.id}" if person.id is not None else "voice") + f" at {person.bearing:+.0f}°"
+        return (f"face #{person.id}" if person.id is not None else "voice") + f" at pan {person.pan:+.0f}°"
 
     # ---- states -----------------------------------------------------------------------------
 
@@ -338,12 +354,12 @@ class Brain:
         typed, speaker, voice = None, None, None
         while True:
             now = time.monotonic()
-            voice = self.mic.bearing(voice_from)
+            voice = self.voice_pan(voice_from)
             speaker = self.faces.speaker(voice, voice_from, cfg.audio_sigma_deg)
-            bearing = speaker.bearing if speaker else voice
+            pan = speaker.pan if speaker else voice
             self.view.update(voice=voice, speaker=speaker.id if speaker else None)
-            if bearing is not None:  # turn towards whoever is talking, to show we are listening
-                self.arm.set_target({"shoulder_pan": self.pan_for(bearing)}, cfg.follow_speed_dps)
+            if pan is not None:  # turn towards whoever is talking, to show we are listening
+                self.arm.set_target({"shoulder_pan": pan}, cfg.follow_speed_dps)
             typed = request.heard or self.take("command")
             spoken = self.mic.speech_seconds(request.wake_at)
             quiet = now - max(self.mic.last_voice, request.wake_at)
@@ -353,16 +369,18 @@ class Brain:
             if spoken < 0.3 and waited >= cfg.no_speech_timeout_s:
                 self.say("no command followed the wake word")
                 return "IDLE"
-            facing = f"facing {self._person_name(Person(speaker.id if speaker else None, bearing))}" \
-                if bearing is not None else "nobody located yet"
+            facing = f"facing {self._person_name(Person(speaker.id if speaker else None, pan))}" \
+                if pan is not None else "nobody located yet"
             self.detail = f"Listening to the command ({spoken:.1f} s of speech so far), {facing}."
             await asyncio.sleep(0.1)
 
         request.heard = typed
         request.audio = (request.wake_at - cfg.pre_roll_s, time.monotonic())
         faces = self.faces.visible()
-        request.requester = Person(speaker.id, speaker.bearing) if speaker else Person(None, voice or 0.0)
-        request.others = [Person(f.id, f.bearing) for f in faces if speaker is None or f.id != speaker.id]
+        ahead = self.to_pan(0.0, time.monotonic())  # where the camera looks now
+        request.requester = Person(speaker.id, speaker.pan) if speaker else \
+            Person(None, ahead if voice is None else voice)
+        request.others = [Person(f.id, f.pan) for f in faces if speaker is None or f.id != speaker.id]
         how = "mouth movement + voice direction" if speaker and voice is not None else \
             "mouth movement only" if speaker else "voice direction only" if voice is not None else \
             "no face and no voice direction, assuming straight ahead"
@@ -394,7 +412,7 @@ class Brain:
             return "IDLE"
         if command.recipient == "someone_else" and request.others:
             # "him"/"her": the other person standing closest to the speaker
-            request.target = min(request.others, key=lambda p: abs(p.bearing - request.requester.bearing))
+            request.target = min(request.others, key=lambda p: abs(p.pan - request.requester.pan))
             request.target_role = "other"
         else:
             request.target, request.target_role = request.requester, "requester"
@@ -663,25 +681,25 @@ class Brain:
         match = next((f for f in faces if f.id == person.id), None)
         if match is None:
             near = [f for f in faces if f.id not in taken
-                    and abs(f.bearing - person.bearing) <= self.cfg.handoff.max_face_shift_deg]
-            match = min(near, key=lambda f: abs(f.bearing - person.bearing), default=None)
+                    and abs(f.pan - person.pan) <= self.cfg.handoff.max_face_shift_deg]
+            match = min(near, key=lambda f: abs(f.pan - person.pan), default=None)
         if match is not None:
-            person.id, person.bearing = match.id, match.bearing
+            person.id, person.pan = match.id, match.pan
         self.view["target_seen"] = match is not None
-        return person.bearing
+        return person.pan
 
     async def _handoff(self) -> str:
         cfg, request = self.cfg.handoff, self.request
         target = request.target or Person(None, 0.0)
         request.target = target
-        pan = self.pan_for(self._locate(target))
+        pan = self._locate(target)
         role = request.target_role or "person"
         self.detail = f"Turning to the {role} ({self._person_name(target)}), then reaching out."
         await self.arm.goto({"shoulder_pan": pan})
         await self.arm.goto(self.pose("handoff", pan=pan, gripper=False))
         deadline, above = time.monotonic() + cfg.timeout_s, None
         while (left := deadline - time.monotonic()) > 0:
-            pan_now = self.pan_for(self._locate(target))
+            pan_now = self._locate(target)
             if abs(pan_now - self.arm.target["shoulder_pan"]) > 8:  # they moved: follow, gently
                 self.arm.set_target({"shoulder_pan": pan_now}, self.cfg.listen.follow_speed_dps / 2)
             taken = self.take("grabbed")

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from yogurt import config, fsm
+from yogurt import config, fsm, vision
 from yogurt.app import make_app
 from yogurt.arm import Arm, joint_limits
 from yogurt.audio import Mic, delay_to_bearing, stereo_delay
@@ -82,6 +82,32 @@ def test_voice_direction_from_the_two_microphones():
     assert delay * 48000 == pytest.approx(3, abs=0.2)
     assert delay_to_bearing(delay, 0.06) == pytest.approx(20.9, abs=1.5)        # so the voice is on the right
     assert delay_to_bearing(stereo_delay(right, left_later, 48000, 0.06 / 343), 0.06) < -15
+
+
+def test_a_face_keeps_its_number_while_the_camera_turns_away_and_back(monkeypatch):
+    """The base camera turns with shoulder_pan: people stay where they are while the picture moves."""
+    clock = [100.0]
+    monkeypatch.setattr(vision.time, "monotonic", lambda: clock[0])
+    tracker = vision.FaceTracker(hfov_deg=60, forget_s=300, rejoin_deg=15)
+    frame, seen = np.zeros((480, 640, 3), np.uint8), []
+
+    def detect(small):  # YuNet stand-in: a 40 px face at each column (at DETECT_WIDTH = the frame width)
+        rows = [[x - 20, 220, 40, 40, x - 8, 232, x + 8, 232, x, 240, x - 6, 250, x + 6, 250, 0.9] for x in seen]
+        return 1, np.array(rows, np.float32) if rows else None
+    tracker.detector = SimpleNamespace(setInputSize=lambda size: None, detect=detect)
+
+    def look(pan, *pans_of_people, wait=0.1):  # camera axis at `pan`; who is in the picture
+        clock[0] += wait
+        seen[:] = [vision.column_for(p - pan, 640, 60) for p in pans_of_people if abs(p - pan) < 28]
+        tracker.update(frame, lambda bearing: pan + bearing)
+        return [(f.id, round(f.pan)) for f in tracker.visible()]
+
+    assert look(0, -10, 10) == [(1, -10), (2, 10)]
+    for pan in (6, 12, 6, 0):                # each turn moves them more than a face width in the picture
+        assert look(pan, -10, 10) == [(1, -10), (2, 10)]
+    assert look(90, -10, 10, wait=60) == []  # a minute looking elsewhere (at the cup) ...
+    assert look(0, -10, 10) == [(1, -10), (2, 10)]  # ... and back: still #1 and #2, not new people
+    assert look(30, -10, 10, 40, wait=1) == [(2, 10), (3, 40)]  # a newcomer gets a new number
 
 
 def test_full_request_then_safe_stop_and_kill(monkeypatch):

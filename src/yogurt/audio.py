@@ -192,11 +192,11 @@ class Mic:
             index = np.arange(start, max(start, end)) % len(self.ring)
             return self.ring[index].copy()
 
-    def bearing(self, since: float) -> float | None:
-        """Where the voice came from since a moment in the past: the median over the speech blocks."""
+    def voices(self, since: float) -> list[tuple[float, float]]:
+        """(time, bearing from the microphones' axis) of every speech block since a moment in the past that
+        has a direction. The microphones turn with the arm, so the caller places each at its own time."""
         with self._lock:
-            values = [b for t, b in self.voice if t >= since and b is not None]
-        return float(np.median(values)) if len(values) >= 3 else None
+            return [(t, b) for t, b in self.voice if t >= since and b is not None]
 
     def speech_seconds(self, since: float) -> float:
         """How much speech has been heard since a moment in the past."""

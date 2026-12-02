@@ -247,7 +247,7 @@ $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 
 // ---- status rendering ----
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const who = p => p ? `${p.id === null ? "voice only" : "face #" + p.id} at ${p.bearing > 0 ? "+" : ""}${p.bearing}°` : "—";
+const who = p => p ? `${p.id === null ? "voice only" : "face #" + p.id} at pan ${p.pan > 0 ? "+" : ""}${p.pan}°` : "—";
 const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` class="${cls}"` : ""}>${v}</td></tr>`).join("");
 
 function render() {
@@ -319,7 +319,8 @@ function drawMap() {
   const other = new Set(S.request.others.map(p => p.id)), req = S.request.requester, tgt = S.request.target;
   S.faces.forEach(f => { const [x, y] = at(f.pan, R - 14);
     g.fillStyle = req && f.id === req.id ? C.green : other.has(f.id) ? C.blue : C.g400;
-    g.beginPath(); g.arc(x, y, 6 + Math.min(6, f.mouth * 40), 0, 7); g.fill();
+    g.globalAlpha = f.age > 1 ? 0.35 : 1;  // faint: remembered, not in view right now
+    g.beginPath(); g.arc(x, y, 6 + Math.min(6, f.mouth * 40), 0, 7); g.fill(); g.globalAlpha = 1;
     g.fillStyle = C.g400; g.fillText("#" + f.id, x + 12, y + 4); });
   if (tgt) { const [x, y] = at(tgt.pan, R - 14); g.strokeStyle = C.amber; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 13, 0, 7); g.stroke(); }
   ray(S.arm.target.shoulder_pan, 60, C.g500, 1);

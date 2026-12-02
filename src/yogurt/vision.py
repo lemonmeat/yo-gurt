@@ -1,6 +1,6 @@
 """What the cameras see.
 
-Base camera:  faces, where each one is (bearing) and how much its mouth is moving.
+Base camera:  faces, where each one is (as a shoulder_pan angle) and how much its mouth is moving.
 Wrist camera: yogurt cups (detector) and yes/no questions about the gripper (classifiers).
 """
 
@@ -42,13 +42,20 @@ def crop_box(width: int, height: int, crop) -> tuple[int, int, int, int]:
 
 
 # ---- faces ----------------------------------------------------------------------------------
+# The base camera turns with shoulder_pan, so a face's place in the picture changes whenever the arm
+# turns. Faces are therefore kept by `pan`: the shoulder_pan angle that points the arm at them, which
+# stays put when the camera turns. The caller turns picture bearings into pans (update's to_pan).
+
+FOLLOW_S = 1.5          # a face missing longer than this is no longer followed frame to frame, only remembered
 
 
 @dataclass
 class Face:
     id: int
-    box: tuple[int, int, int, int]              # x, y, w, h in frame pixels
-    bearing: float                              # degrees, positive = right of the base camera's axis
+    box: tuple[int, int, int, int]              # x, y, w, h in frame pixels, where it was last seen
+    pan: float                                  # shoulder_pan angle that points the arm at it
+    tilt: float                                 # degrees below the camera's axis (negative = above)
+    size: float                                 # face width, degrees
     seen: float                                 # time.monotonic() of the last sighting
     mouth: float = 0.0                          # smoothed mouth movement, 0 = still
     points: np.ndarray | None = None            # smoothed landmarks: eyes, nose, mouth corners
@@ -70,26 +77,33 @@ def _patch(gray: np.ndarray, cx: float, cy: float, w: float, h: float) -> np.nda
 
 
 class FaceTracker:
-    """Finds faces with OpenCV's YuNet, follows them from frame to frame, and measures mouth movement.
+    """Finds faces with OpenCV's YuNet, follows them from frame to frame, remembers them while they are
+    out of view, and measures mouth movement.
+
+    Same person = a face within about a face width of where a face was seen in the last FOLLOW_S; failing
+    that, within rejoin_deg of where a face was last seen (it left the picture, or the camera turned away,
+    and came back), for up to forget_s. Only the direction is compared, not what the face looks like, so
+    someone else stepping into a remembered person's spot takes over their number.
 
     Mouth movement = how much the mouth patch changes between frames, minus how much the eye patch
     changes (which cancels head motion and camera noise). Talking makes it rise; a still or merely
     nodding face stays near zero.
     """
 
-    def __init__(self, hfov_deg: float):
-        self.hfov_deg = hfov_deg
+    def __init__(self, hfov_deg: float, forget_s: float = 300.0, rejoin_deg: float = 15.0):
+        self.hfov_deg, self.forget_s, self.rejoin_deg = hfov_deg, forget_s, rejoin_deg
         self.detector = cv2.FaceDetectorYN.create(str(YUNET), "", (DETECT_WIDTH, DETECT_WIDTH), 0.7, 0.3, 20)
         self.faces: dict[int, Face] = {}
         self.lock = threading.Lock()   # update() runs in a worker thread; readers take the lock too
         self._next_id = 1
         self._last = 0.0
 
-    def update(self, frame: np.ndarray) -> None:
+    def update(self, frame: np.ndarray, to_pan) -> None:
+        """to_pan(bearing) -> the shoulder_pan that points at a bearing in this frame (where it was taken)."""
         with self.lock:
-            self._update(frame)
+            self._update(frame, to_pan)
 
-    def _update(self, frame: np.ndarray) -> None:
+    def _update(self, frame: np.ndarray, to_pan) -> None:
         now = time.monotonic()
         dt, self._last = min(now - self._last, 0.5), now
         height, width = frame.shape[:2]
@@ -98,42 +112,63 @@ class FaceTracker:
         self.detector.setInputSize((small.shape[1], small.shape[0]))
         _, found = self.detector.detect(small)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        focal = (width / 2) / math.tan(math.radians(self.hfov_deg) / 2)
 
-        unmatched = dict(self.faces)
+        sightings = []
         for row in found if found is not None else []:
             x, y, w, h = (row[:4] / scale).tolist()
-            points = row[4:14].reshape(5, 2) / scale
-            centre = np.array([x + w / 2, y + h / 2])
-            # Same person as last frame = the closest known face, if it is within about a face width.
-            best = min(unmatched.values(), default=None,
-                       key=lambda f: np.linalg.norm(centre - (f.box[0] + f.box[2] / 2, f.box[1] + f.box[3] / 2)))
-            if best is not None and np.linalg.norm(
-                centre - (best.box[0] + best.box[2] / 2, best.box[1] + best.box[3] / 2)
-            ) < max(w, best.box[2]):
-                face = unmatched.pop(best.id)
-                face.points = 0.5 * face.points + 0.5 * points
+            sightings.append(Face(
+                0, (int(x), int(y), int(w), int(h)), to_pan(bearing_deg(x + w / 2, width, self.hfov_deg)),
+                math.degrees(math.atan((y + h / 2 - height / 2) / focal)), math.degrees(2 * math.atan(w / 2 / focal)),
+                now, points=row[4:14].reshape(5, 2) / scale))
+
+        # Pair sightings with known faces, closest first: faces followed a moment ago before remembered ones.
+        pairs = []
+        for i, new in enumerate(sightings):
+            for old in self.faces.values():
+                gap = math.hypot(new.pan - old.pan, new.tilt - old.tilt)
+                followed = now - old.seen <= FOLLOW_S
+                if gap < (max(new.size, old.size) if followed else self.rejoin_deg):
+                    pairs.append((not followed, gap, i, old.id))
+        matched: dict[int, int] = {}
+        for _, _, i, face_id in sorted(pairs):
+            if i not in matched and face_id not in matched.values():
+                matched[i] = face_id
+
+        for i, new in enumerate(sightings):
+            if i in matched:
+                face = self.faces[matched[i]]
+                if now - face.seen <= FOLLOW_S:  # smooth the landmarks, after moving the old ones with the face
+                    shift = np.subtract(_centre(new.box), _centre(face.box))
+                    face.points = 0.5 * (face.points + shift) + 0.5 * new.points
+                else:  # back after a gap: start afresh, the old mouth patches are from another view
+                    face.points, face.patches = new.points, None
+                face.box, face.pan, face.tilt, face.size, face.seen = new.box, new.pan, new.tilt, new.size, now
             else:
-                face = Face(self._next_id, (0, 0, 0, 0), 0.0, now, points=points)
+                face = new
+                face.id, self._next_id = self._next_id, self._next_id + 1
                 self.faces[face.id] = face
-                self._next_id += 1
-            face.box, face.seen = (int(x), int(y), int(w), int(h)), now
-            face.bearing = bearing_deg(centre[0], width, self.hfov_deg)
             self._measure_mouth(face, gray, now, dt)
 
         for face in list(self.faces.values()):
-            if now - face.seen > 1.5:
+            if now - face.seen > self.forget_s:
                 del self.faces[face.id]
 
     def visible(self, max_age_s: float = 0.5) -> list[Face]:
         """Faces seen in the last moment, left to right."""
         now = time.monotonic()
         with self.lock:
-            return sorted((f for f in self.faces.values() if now - f.seen <= max_age_s), key=lambda f: f.bearing)
+            return sorted((f for f in self.faces.values() if now - f.seen <= max_age_s), key=lambda f: f.pan)
 
-    def speaker(self, audio_bearing: float | None, since: float, sigma_deg: float) -> Face | None:
+    def known(self) -> list[Face]:
+        """Every face still remembered, in view or not."""
+        with self.lock:
+            return sorted(self.faces.values(), key=lambda f: f.pan)
+
+    def speaker(self, audio_pan: float | None, since: float, sigma_deg: float) -> Face | None:
         faces = self.visible()
         with self.lock:
-            return pick_speaker(faces, audio_bearing, since, sigma_deg)
+            return pick_speaker(faces, audio_pan, since, sigma_deg)
 
     def _measure_mouth(self, face: Face, gray: np.ndarray, now: float, dt: float) -> None:
         right_eye, left_eye, _, right_mouth, left_mouth = face.points
@@ -155,7 +190,11 @@ class FaceTracker:
             face.history.popleft()
 
 
-def pick_speaker(faces: list[Face], audio_bearing: float | None, since: float, sigma_deg: float) -> Face | None:
+def _centre(box: tuple[int, int, int, int]) -> tuple[float, float]:
+    return box[0] + box[2] / 2, box[1] + box[3] / 2
+
+
+def pick_speaker(faces: list[Face], audio_pan: float | None, since: float, sigma_deg: float) -> Face | None:
     """Who said it? The face whose mouth moved most while the voice was heard, and that sits
     where the microphones heard the voice. Each cue scores 0..1; the best total wins."""
     if not faces:
@@ -165,8 +204,8 @@ def pick_speaker(faces: list[Face], audio_bearing: float | None, since: float, s
 
     def score(face: Face, mouth: float) -> float:
         total = mouth / top if top > 0.02 else 0.0
-        if audio_bearing is not None:
-            total += math.exp(-0.5 * ((face.bearing - audio_bearing) / sigma_deg) ** 2)
+        if audio_pan is not None:
+            total += math.exp(-0.5 * ((face.pan - audio_pan) / sigma_deg) ** 2)
         return total
 
     return max(zip(faces, mouths, strict=True), key=lambda pair: score(*pair))[0]
