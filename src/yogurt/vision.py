@@ -4,6 +4,7 @@ Base camera:  faces, where each one is (as a shoulder_pan angle) and how much it
 Wrist camera: yogurt cups (detector) and yes/no questions about the gripper (classifiers).
 """
 
+import logging
 import math
 import threading
 import time
@@ -15,9 +16,12 @@ import cv2
 import numpy as np
 
 YUNET = Path(__file__).parent / "assets" / "face_detection_yunet_2023mar.onnx"
+SFACE = Path(__file__).parent / "assets" / "face_recognition_sface_2021dec.onnx"
 DETECT_WIDTH = 640      # faces are found on a frame shrunk to this width
 PATCH = (32, 24)        # mouth / eye patches are compared at this size
 MOUTH_HISTORY_S = 12.0
+
+log = logging.getLogger("yogurt.vision")
 
 
 def bearing_deg(x: float, width: int, hfov_deg: float) -> float:
@@ -47,6 +51,7 @@ def crop_box(width: int, height: int, crop) -> tuple[int, int, int, int]:
 # stays put when the camera turns. The caller turns picture bearings into pans (update's to_pan).
 
 FOLLOW_S = 1.5          # a face missing longer than this is no longer followed frame to frame, only remembered
+LOOK_EVERY_S = 1.0      # how often a followed face's look is refreshed (SFace takes tens of ms per face on the Pi)
 
 
 @dataclass
@@ -61,6 +66,8 @@ class Face:
     points: np.ndarray | None = None            # smoothed landmarks: eyes, nose, mouth corners
     history: deque = field(default_factory=deque)  # (time, raw mouth movement)
     patches: tuple | None = None                # last mouth and eye patches
+    look: np.ndarray | None = None              # what the face looks like: SFace embedding, unit length
+    looked: float = 0.0                         # time.monotonic() of the last look refresh
 
     def mouth_since(self, since: float) -> float:
         """Average mouth movement since a moment in the past (e.g. since the wake word began)."""
@@ -77,22 +84,24 @@ def _patch(gray: np.ndarray, cx: float, cy: float, w: float, h: float) -> np.nda
 
 
 class FaceTracker:
-    """Finds faces with OpenCV's YuNet, follows them from frame to frame, remembers them while they are
-    out of view, and measures mouth movement.
+    """Finds faces with OpenCV's YuNet, follows them from frame to frame, recognises them when they come
+    back into view, and measures mouth movement.
 
-    Same person = a face within about a face width of where a face was seen in the last FOLLOW_S; failing
-    that, within rejoin_deg of where a face was last seen (it left the picture, or the camera turned away,
-    and came back), for up to forget_s. Only the direction is compared, not what the face looks like, so
-    someone else stepping into a remembered person's spot takes over their number.
+    Same person = a face within about a face width of where a face was seen in the last FOLLOW_S. Any other
+    face is compared, by what it looks like (OpenCV's SFace embedding), with every face seen in the last
+    forget_s: one alike enough (cosine similarity >= same_face) is that person back, wherever they are now.
+    Otherwise it is someone new. Embeddings are biometric data: they live only in these Face objects, in
+    memory, and go when the face is forgotten. Nothing here is written to disk or sent to the web page.
 
     Mouth movement = how much the mouth patch changes between frames, minus how much the eye patch
     changes (which cancels head motion and camera noise). Talking makes it rise; a still or merely
     nodding face stays near zero.
     """
 
-    def __init__(self, hfov_deg: float, forget_s: float = 300.0, rejoin_deg: float = 15.0):
-        self.hfov_deg, self.forget_s, self.rejoin_deg = hfov_deg, forget_s, rejoin_deg
+    def __init__(self, hfov_deg: float, forget_s: float = 300.0, same_face: float = 0.36):
+        self.hfov_deg, self.forget_s, self.same_face = hfov_deg, forget_s, same_face
         self.detector = cv2.FaceDetectorYN.create(str(YUNET), "", (DETECT_WIDTH, DETECT_WIDTH), 0.7, 0.3, 20)
+        self.recognizer = cv2.FaceRecognizerSF.create(str(SFACE), "")
         self.faces: dict[int, Face] = {}
         self.lock = threading.Lock()   # update() runs in a worker thread; readers take the lock too
         self._next_id = 1
@@ -114,45 +123,63 @@ class FaceTracker:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         focal = (width / 2) / math.tan(math.radians(self.hfov_deg) / 2)
 
-        sightings = []
+        sightings, rows = [], []   # rows: YuNet's box + landmarks in full-frame pixels, for SFace
         for row in found if found is not None else []:
-            x, y, w, h = (row[:4] / scale).tolist()
+            rows.append(np.concatenate([row[:14] / scale, row[14:]]).astype(np.float32))
+            x, y, w, h = rows[-1][:4].tolist()
             sightings.append(Face(
                 0, (int(x), int(y), int(w), int(h)), to_pan(bearing_deg(x + w / 2, width, self.hfov_deg)),
                 math.degrees(math.atan((y + h / 2 - height / 2) / focal)), math.degrees(2 * math.atan(w / 2 / focal)),
-                now, points=row[4:14].reshape(5, 2) / scale))
+                now, points=rows[-1][4:14].reshape(5, 2)))
 
-        # Pair sightings with known faces, closest first: faces followed a moment ago before remembered ones.
+        # 1. Faces followed a moment ago: the nearest sighting within about a face width. Their pan stays put
+        #    while the camera turns, so turning does not lose them.
         pairs = []
         for i, new in enumerate(sightings):
             for old in self.faces.values():
                 gap = math.hypot(new.pan - old.pan, new.tilt - old.tilt)
-                followed = now - old.seen <= FOLLOW_S
-                if gap < (max(new.size, old.size) if followed else self.rejoin_deg):
-                    pairs.append((not followed, gap, i, old.id))
-        matched: dict[int, int] = {}
-        for _, _, i, face_id in sorted(pairs):
-            if i not in matched and face_id not in matched.values():
-                matched[i] = face_id
+                if now - old.seen <= FOLLOW_S and gap < max(new.size, old.size):
+                    pairs.append((gap, i, old.id))
+        matched = _pair(pairs, {})
+        followed = set(matched)
+        # 2. Anyone else: does it look like a face not accounted for (out of view, or missed for a moment)?
+        pairs = []
+        for i, new in enumerate(sightings):
+            if i not in matched:
+                new.look, new.looked = self._look(frame, rows[i]), now
+                for old in self.faces.values():
+                    if old.id not in matched.values() and (alike := float(new.look @ old.look)) >= self.same_face:
+                        pairs.append((-alike, i, old.id))
+        _pair(pairs, matched)
 
         for i, new in enumerate(sightings):
-            if i in matched:
-                face = self.faces[matched[i]]
-                if now - face.seen <= FOLLOW_S:  # smooth the landmarks, after moving the old ones with the face
-                    shift = np.subtract(_centre(new.box), _centre(face.box))
-                    face.points = 0.5 * (face.points + shift) + 0.5 * new.points
-                else:  # back after a gap: start afresh, the old mouth patches are from another view
-                    face.points, face.patches = new.points, None
-                face.box, face.pan, face.tilt, face.size, face.seen = new.box, new.pan, new.tilt, new.size, now
-            else:
+            if i not in matched:
                 face = new
                 face.id, self._next_id = self._next_id, self._next_id + 1
                 self.faces[face.id] = face
+            else:
+                face = self.faces[matched[i]]
+                if i in followed:  # smooth the landmarks, after moving the old ones with the face
+                    shift = np.subtract(_centre(new.box), _centre(face.box))
+                    face.points = 0.5 * (face.points + shift) + 0.5 * new.points
+                    if now - face.looked >= LOOK_EVERY_S:
+                        new.look, face.looked = self._look(frame, rows[i]), now
+                else:  # recognised: start afresh, the old mouth patches are from another view
+                    log.info("face #%d is back (looks %.2f alike, %.0f deg from where it was last seen)",
+                             face.id, float(new.look @ face.look), abs(new.pan - face.pan))
+                    face.points, face.patches = new.points, None
+                if new.look is not None:  # a running average, so one bad view cannot change who it is
+                    face.look = _unit(0.8 * face.look + 0.2 * new.look)
+                face.box, face.pan, face.tilt, face.size, face.seen = new.box, new.pan, new.tilt, new.size, now
             self._measure_mouth(face, gray, now, dt)
 
         for face in list(self.faces.values()):
             if now - face.seen > self.forget_s:
                 del self.faces[face.id]
+
+    def _look(self, frame: np.ndarray, row: np.ndarray) -> np.ndarray:
+        """SFace embedding of one face: straightened by its landmarks to 112 x 112, then 128 numbers."""
+        return _unit(self.recognizer.feature(self.recognizer.alignCrop(frame, row))[0])
 
     def visible(self, max_age_s: float = 0.5) -> list[Face]:
         """Faces seen in the last moment, left to right."""
@@ -188,6 +215,18 @@ class FaceTracker:
         face.history.append((now, raw))
         while face.history and now - face.history[0][0] > MOUTH_HISTORY_S:
             face.history.popleft()
+
+
+def _pair(pairs: list[tuple], matched: dict[int, int]) -> dict[int, int]:
+    """Greedy matching: (score, sighting, face id) best (lowest) score first, each side used once."""
+    for _, i, face_id in sorted(pairs):
+        if i not in matched and face_id not in matched.values():
+            matched[i] = face_id
+    return matched
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / (np.linalg.norm(v) + 1e-9)
 
 
 def _centre(box: tuple[int, int, int, int]) -> tuple[float, float]:

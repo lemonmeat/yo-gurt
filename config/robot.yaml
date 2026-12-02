@@ -20,8 +20,8 @@ base_camera:
   yaw_deg: 0              # how far the camera looks from where the arm points: its axis is at shoulder_pan + yaw_deg
   pan_sign: 1             # +1: something on the right of the base picture needs a larger pan angle
   latency_s: 0.1          # a frame reaches the program about this long after it was taken
-  rejoin_deg: 15          # a face back within this many degrees of where a face was last seen is that person again ...
-  forget_s: 300           # ... if it was seen in the last this many seconds
+  same_face: 0.36         # a face that comes back into view is the same person if it looks this alike (SFace cosine) ...
+  forget_s: 300           # ... to one seen in the last this many seconds (faces are kept in memory only)
 
 mic:
   spacing_m: 0.06         # distance between the two microphone holes on the base camera

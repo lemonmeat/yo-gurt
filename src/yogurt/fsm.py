@@ -61,7 +61,7 @@ class Request:
 class Brain:
     def __init__(self, cfg, arm: Arm, mic: audio.Mic, wrist, base):
         self.cfg, self.arm, self.mic, self.wrist, self.base = cfg, arm, mic, wrist, base
-        self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg, cfg.base_camera.forget_s, cfg.base_camera.rejoin_deg)
+        self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg, cfg.base_camera.forget_s, cfg.base_camera.same_face)
         self.asr = audio.Transcriber(cfg)
         self.session = lab.Session(cfg)
         self.capture = ImageCapture()

@@ -85,29 +85,36 @@ def test_voice_direction_from_the_two_microphones():
 
 
 def test_a_face_keeps_its_number_while_the_camera_turns_away_and_back(monkeypatch):
-    """The base camera turns with shoulder_pan: people stay where they are while the picture moves."""
+    """The base camera turns with shoulder_pan: people stay where they are while the picture moves, and are
+    recognised by what they look like when the camera comes back to them."""
     clock = [100.0]
     monkeypatch.setattr(vision.time, "monotonic", lambda: clock[0])
-    tracker = vision.FaceTracker(hfov_deg=60, forget_s=300, rejoin_deg=15)
+    tracker = vision.FaceTracker(hfov_deg=60, forget_s=300, same_face=0.36)
     frame, seen = np.zeros((480, 640, 3), np.uint8), []
 
-    def detect(small):  # YuNet stand-in: a 40 px face at each column (at DETECT_WIDTH = the frame width)
-        rows = [[x - 20, 220, 40, 40, x - 8, 232, x + 8, 232, x, 240, x - 6, 250, x + 6, 250, 0.9] for x in seen]
+    def detect(small):  # YuNet stand-in: a 40 px face per person (at DETECT_WIDTH = the frame width)
+        rows = [[x - 20, 220, 40, 40, x - 8, 232, x + 8, 232, x, 240, x - 6, 250, x + 6, 250, who] for x, who in seen]
         return 1, np.array(rows, np.float32) if rows else None
     tracker.detector = SimpleNamespace(setInputSize=lambda size: None, detect=detect)
+    # SFace stand-in: each person ("who", carried in the score column) has their own look
+    tracker.recognizer = SimpleNamespace(alignCrop=lambda image, row: row,
+                                         feature=lambda row: np.eye(128, dtype=np.float32)[[int(row[14])]])
 
-    def look(pan, *pans_of_people, wait=0.1):  # camera axis at `pan`; who is in the picture
+    def look(pan, *people, wait=0.1):  # camera axis at `pan`; people = (who, where they stand as a pan)
         clock[0] += wait
-        seen[:] = [vision.column_for(p - pan, 640, 60) for p in pans_of_people if abs(p - pan) < 28]
+        seen[:] = [(vision.column_for(p - pan, 640, 60), who) for who, p in people if abs(p - pan) < 28]
         tracker.update(frame, lambda bearing: pan + bearing)
         return [(f.id, round(f.pan)) for f in tracker.visible()]
 
-    assert look(0, -10, 10) == [(1, -10), (2, 10)]
+    ann, bo, cy = (7, -10), (8, 10), (9, 40)
+    assert look(0, ann, bo) == [(1, -10), (2, 10)]
     for pan in (6, 12, 6, 0):                # each turn moves them more than a face width in the picture
-        assert look(pan, -10, 10) == [(1, -10), (2, 10)]
-    assert look(90, -10, 10, wait=60) == []  # a minute looking elsewhere (at the cup) ...
-    assert look(0, -10, 10) == [(1, -10), (2, 10)]  # ... and back: still #1 and #2, not new people
-    assert look(30, -10, 10, 40, wait=1) == [(2, 10), (3, 40)]  # a newcomer gets a new number
+        assert look(pan, ann, bo) == [(1, -10), (2, 10)]
+    assert look(90, ann, bo, wait=60) == []  # a minute looking elsewhere (at the cup) ...
+    assert look(0, ann, bo) == [(1, -10), (2, 10)]  # ... and back: still #1 and #2, not new people
+    assert look(30, ann, bo, cy, wait=1) == [(2, 10), (3, 40)]  # a newcomer gets a new number
+    assert look(0, (9, -10), wait=60) == [(3, -10)]  # in Ann's old spot, but it is Cy: still #3
+    assert look(0, (7, 15), wait=60) == [(1, 15)]    # Ann, back somewhere else: #1 again
 
 
 def test_full_request_then_safe_stop_and_kill(monkeypatch):
