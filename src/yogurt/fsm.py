@@ -25,7 +25,7 @@ import numpy as np
 from . import audio, config, dart, infer, kinematics, lab, vision
 from .arm import BODY, Arm, ArmError
 from .collect import ImageCapture
-from .grasp import Look, servo_step
+from .grasp import Look, Start, progress, servo_step
 from .parse import Command, parse_command
 
 log = logging.getLogger("yogurt.fsm")
@@ -568,6 +568,19 @@ class Brain:
         width, height = self.view["width"], self.view["height"]
         return Look((x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (y2 - y1) / height)
 
+    async def _step_to(self, pose: dict[str, float], speed: float) -> None:
+        """A small steering move: like Arm.goto, but ending a little short (the arm sagging under its own weight)
+        is fine, the next look corrects it. Gives up waiting after the time the move should take, plus a second."""
+        travel = max(abs(self.arm.clamp(pose)[j] - self.arm.pos[j]) for j in pose)
+        self.arm.set_target(pose, speed)
+        deadline = time.monotonic() + travel / speed + 1.0
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+            if not (self.arm.connected and self.arm.torque):
+                raise ArmError(self.arm.fault or "arm servos were released during a move")
+            if all(abs(self.arm.pos[j] - self.arm.target[j]) < self.cfg.arm.tolerance_deg for j in pose):
+                return
+
     async def _scripted_grasp(self) -> str:
         """Grasp with no learned model (grasp.mode: scripted). Starting where Check left the arm (survey pose, cube
         centred), open the gripper, then look and make one small move at a time (grasp.servo_step) until the cube
@@ -575,7 +588,7 @@ class Brain:
         s, attempt = self.cfg.grasp.script, self.request.attempts
         self.view["target"] = (s.target.x, s.target.y, s.target.size)
         await self.arm.goto({"gripper": s.open_pct})
-        start, start_pitch, misses = None, kinematics.plane(self.arm.pos)[2], 0
+        start, misses, grown = None, 0, 0.0
         for step in range(1, s.max_steps + 1):
             if self.take("grasped"):
                 self.say("operator says the gripper is around the cube")
@@ -584,13 +597,19 @@ class Brain:
             look = await self._look()
             if look is None:
                 misses += 1
+                if misses >= 4 and grown >= s.fine_after:  # it vanished right by the jaws: most likely between them
+                    self.say(f"lost sight of the cube {grown * 100:.0f}% of the way in - it is probably between "
+                             "the jaws: closing")
+                    break
                 if misses >= 4:
                     self.say("lost sight of the cube on the way in - looking for it again")
                     return "CHECK"
                 continue
-            misses, start = 0, start or look
+            misses = 0
+            start = start or Start(look, *kinematics.plane(self.arm.pos)[1:])
+            grown = progress(look, start, s.target)
             try:
-                pose, why = servo_step(self.arm.pos, look, start, start_pitch, s, self.cfg.check.pan_sign,
+                pose, why = servo_step(self.arm.pos, look, start, s, self.cfg.check.pan_sign,
                                        self.cfg.cameras.wrist.hfov_deg)
             except ValueError as e:
                 return self._give_up(f"{e} - move the cube closer")
@@ -598,10 +617,17 @@ class Brain:
             if pose is None:
                 self.say(f"{why} after {step} step(s) - closing the gripper")
                 break
-            await self.arm.goto(pose, s.speed_dps)
+            await self._step_to(pose, s.speed_dps)
         else:
             self.say(f"the cube was not between the jaws after {s.max_steps} steps - looking for it again")
             return "CHECK"
+        reach, height, pitch = kinematics.plane(self.arm.pos)
+        down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
+        pushed = kinematics.solve(self.arm.pos, reach + s.final_push_m * np.cos(down),
+                                  max(s.min_height_m, height - s.final_push_m * np.sin(down)), pitch)
+        if pushed is not None:
+            self.detail = f"Pushing the open jaws {s.final_push_m * 100:.1f} cm further, around the cube."
+            await self._step_to(pushed, s.speed_dps / 2)
         self.detail = "Closing the gripper on the cube."
         await self.arm.goto({"gripper": s.squeeze_pct})
         self._watch_gripper(s.squeeze_pct)

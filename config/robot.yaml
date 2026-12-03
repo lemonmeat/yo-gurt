@@ -62,21 +62,25 @@ grasp:
   image_width: 640        # Lab demos record the wrist frame at this size (a trained policy uses its own)
   image_height: 360
   mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model
-  # Scripted grasp: from the survey pose, look at the wrist camera and make one small move at a time until the
-  # cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101 model
-  # (kinematics.py): reach and height of the point between the jaw tips, from the base.
+  # Scripted grasp (grasp.servo_step): from the survey pose, look at the wrist camera and make one small move at a
+  # time until the cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101
+  # model (kinematics.py): reach and height of the point between the jaw tips, from the base.
   script:
     target: {x: 0.54, y: 0.80, size: 0.28}  # the cube between the open jaws: box centre and height, fractions of
                             # the wrist picture (measured on the Lab's grasp demonstrations at the moment they closed)
-    tolerance: 0.03         # close the gripper when x, y and size are all this near the target
-    pitch_deg: 65           # gripper angle below horizontal near the cube (survey pose: 34); flatter if out of reach
-    max_pitch_step_deg: 8
-    reach_gain: 0.15        # metres of reach per picture-height the cube is off the target, up/down
-    height_gain: 0.25       # metres of height per picture-height the cube is too big/small
+    tolerance: 0.05         # lined up when x, y and size are all this near the target (its spread over the demos)
+    pitch_deg: 65           # gripper angle below horizontal at the cube (survey pose: 34), as when target was measured
+    slide_gain: 0.15        # metres slid across the pointing direction per picture-height the cube is off
+    max_tip_deg: 8          # most the gripper's angle changes per step
+    advance_gain: 0.10      # metres advanced per unit the cube is too small (relative to its target size)
+    advance_within: 0.15    # only advance while the cube is this near where it should be in the picture
     pan_gain: 0.5           # share of the cube's left/right angle turned per step
     max_step_m: 0.03        # never move more than this per step
+    fine_after: 0.7         # once the cube has grown this far to its grasp size: half-size steps, and losing
+                            # sight of it means it is between the jaws (close) rather than lost (Check again)
     min_height_m: 0.035     # never take the jaw tips lower than this (the table is about 2 cm below)
-    open_pct: 50            # gripper opening on the way in
+    final_push_m: 0.025     # once lined up, push the open jaws this much further along the gripper, then close
+    open_pct: 90            # gripper opening on the way in: wide, so the jaws clear a cube turned at an angle
     squeeze_pct: 0          # gripper command that holds the cube
     squeeze_s: 0.6          # wait for the jaws to close before lifting
     lift_m: 0.06

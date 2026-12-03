@@ -28,27 +28,58 @@ class Look:
     size: float
 
 
-def servo_step(joints: dict[str, float], look: Look, start: Look, start_pitch: float, s, pan_sign: int,
-               hfov_deg: float) -> tuple[dict[str, float] | None, str]:
+@dataclass
+class Start:
+    """The first look of an approach, and where the gripper was then (kinematics.plane)."""
+    look: Look
+    height: float
+    pitch: float
+
+
+def progress(look: Look, start: Start, target) -> float:
+    """How far the cube has grown from its size at the start to its size between the jaws: 0..1."""
+    if target.size <= start.look.size:
+        return 1.0
+    return min(max((look.size - start.look.size) / (target.size - start.look.size), 0.0), 1.0)
+
+
+def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: int, hfov_deg: float
+               ) -> tuple[dict[str, float] | None, str]:
     """One step of the scripted approach: the next arm pose, or None when the cube sits between the jaws.
 
-    The target (grasp.script.target) is where the cube sits in the wrist picture when the jaws are around it.
-      cube left/right of it  -> turn the base towards it
-      cube higher than it    -> reach further (lower -> pull back)
-      cube smaller than it   -> go lower (bigger -> go up), never under min_height_m
-    The gripper tips from the angle it started at (the survey pose) towards pitch_deg as the cube grows from
-    its size at the start to its target size. Every move is capped at max_step_m. Raises ValueError if the
-    arm cannot reach the pose."""
-    target = s.target
-    dx, dy, dsize = look.x - target.x, look.y - target.y, look.size - target.size
-    if abs(dx) <= s.tolerance and abs(dy) <= s.tolerance and abs(dsize) <= s.tolerance:
+    The target (grasp.script.target) is where the cube sits in the wrist picture when the jaws are around it,
+    with the gripper pointing about pitch_deg down (as in the demonstrations it was measured on). Like a person
+    reaching for it, the arm closes in along the line it sees the cube along, and as the cube grows in the
+    picture (from its size at the start to its target size) two things move with it, in step:
+      the spot the cube should sit at  from where it was at the start down to the target
+      the gripper's angle              from where it was at the start to pitch_deg
+    Each step:
+      cube left/right of its spot -> turn the base towards it
+      cube above/below its spot   -> slide the gripper across its pointing direction towards it
+      cube smaller than target    -> advance along the camera's line of sight to the cube (bigger -> back off),
+                                     only while the cube is near its spot, so it never leaves the view
+    The jaw tips stay between min_height_m and the height they started at; every move is capped at max_step_m
+    and max_tip_deg, both halved once the cube is fine_after of the way to its grasp size. Out of reach at that
+    angle, the gripper leans flatter (up to 40°); raises ValueError if even that cannot get there."""
+    target, first = s.target, start.look
+    off = (abs(look.x - target.x), abs(look.y - target.y), abs(look.size - target.size))
+    if max(off) <= s.tolerance:
         return None, "the cube sits between the jaws"
+    grown = progress(look, start, target)
+    fine = 0.5 if grown >= s.fine_after else 1.0                   # near the cube: smaller, more careful steps
+    spot_x, spot_y = first.x + (target.x - first.x) * grown, first.y + (target.y - first.y) * grown
+    dx, dy, dsize = look.x - spot_x, look.y - spot_y, look.size - target.size
     reach, height, pitch = kinematics.plane(joints)
-    grown = (look.size - start.size) / (target.size - start.size) if target.size > start.size else 1.0
-    pitch_goal = start_pitch + (s.pitch_deg - start_pitch) * min(max(grown, 0.0), 1.0)
-    pitch += min(max(pitch_goal - pitch, -s.max_pitch_step_deg), s.max_pitch_step_deg)
-    reach += min(max(-s.reach_gain * dy, -s.max_step_m), s.max_step_m)
-    height = max(s.min_height_m, height + min(max(s.height_gain * dsize, -s.max_step_m), s.max_step_m))
+    seen = np.radians(pitch + (look.y - 0.5) * hfov_deg * 9 / 16)    # line of sight to the cube (16:9 picture)
+    down = np.radians(pitch)
+    sight, across = np.array([np.cos(seen), -np.sin(seen)]), np.array([np.sin(down), np.cos(down)])
+    slide = -s.slide_gain * dy                                     # dy < 0: cube above its spot -> slide "up"
+    advance = s.advance_gain * -dsize / target.size if max(abs(dx), abs(dy)) <= s.advance_within else 0.0
+    move = slide * across + advance * sight
+    move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
+    reach, height = reach + move[0], min(max(s.min_height_m, height + move[1]), start.height)
+    tip = start.pitch + (s.pitch_deg - start.pitch) * grown - pitch
+    pitch += min(max(tip, -s.max_tip_deg * fine), s.max_tip_deg * fine)
     # Too far out to point that steeply down: lean the gripper flatter, as a person reaching far does.
     for flatter in range(0, 41, 5):
         if (pose := kinematics.solve(joints, reach, height, pitch - flatter)) is not None:
@@ -57,9 +88,9 @@ def servo_step(joints: dict[str, float], look: Look, start: Look, start_pitch: f
     else:
         raise ValueError(f"the arm cannot reach {reach * 100:.0f} cm out at {height * 100:.0f} cm high")
     pose["shoulder_pan"] = joints["shoulder_pan"] + pan_sign * dx * hfov_deg * s.pan_gain
-    why = (f"cube {abs(dx) * 100:.0f}% {'right' if dx > 0 else 'left'}, {abs(dy) * 100:.0f}% "
-           f"{'low' if dy > 0 else 'high'}, {'big' if dsize > 0 else 'small'} by {abs(dsize) * 100:.0f}%: "
-           f"gripper to {reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down")
+    why = (f"cube {grown * 100:.0f}% of the way to its grasp size, {abs(dx) * 100:.0f}% {'right' if dx > 0 else 'left'}"
+           f" and {abs(dy) * 100:.0f}% {'below' if dy > 0 else 'above'} where it should be: gripper to "
+           f"{reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down")
     return pose, why
 
 
