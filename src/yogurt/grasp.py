@@ -4,21 +4,63 @@ act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstr
           the demonstrations recorded (the wrist picture and the six joint positions); output is the next joint
           target. The camera name and picture size come from the trained policy, so a policy trained on a
           dataset recorded outside the Lab (e.g. with `lerobot-record`, camera "Wrist" at 640x480) runs too.
-scripted  ScriptedGrasp: no learned policy. The same demonstrations, turned into a lookup table by
-          yogurt.train.grasp_table: where the cup sat in the wrist picture at the survey pose -> the path the
-          arm took. The paths of the takes whose cup sat nearest are blended and replayed.
+scripted  servo_step(): no learned model. Look at the wrist camera, make one small move that brings the cube
+          towards where it sits between the jaws when they close, look again (Brain._scripted_grasp).
 
 The arm's own safety limits apply to whatever either of them sends.
 """
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .arm import BODY, JOINTS
+from . import kinematics
+from .arm import JOINTS
+
+
+@dataclass
+class Look:
+    """Where the cube is in the wrist picture: its box's centre and height, as fractions of the picture."""
+    x: float
+    y: float
+    size: float
+
+
+def servo_step(joints: dict[str, float], look: Look, start: Look, start_pitch: float, s, pan_sign: int,
+               hfov_deg: float) -> tuple[dict[str, float] | None, str]:
+    """One step of the scripted approach: the next arm pose, or None when the cube sits between the jaws.
+
+    The target (grasp.script.target) is where the cube sits in the wrist picture when the jaws are around it.
+      cube left/right of it  -> turn the base towards it
+      cube higher than it    -> reach further (lower -> pull back)
+      cube smaller than it   -> go lower (bigger -> go up), never under min_height_m
+    The gripper tips from the angle it started at (the survey pose) towards pitch_deg as the cube grows from
+    its size at the start to its target size. Every move is capped at max_step_m. Raises ValueError if the
+    arm cannot reach the pose."""
+    target = s.target
+    dx, dy, dsize = look.x - target.x, look.y - target.y, look.size - target.size
+    if abs(dx) <= s.tolerance and abs(dy) <= s.tolerance and abs(dsize) <= s.tolerance:
+        return None, "the cube sits between the jaws"
+    reach, height, pitch = kinematics.plane(joints)
+    grown = (look.size - start.size) / (target.size - start.size) if target.size > start.size else 1.0
+    pitch_goal = start_pitch + (s.pitch_deg - start_pitch) * min(max(grown, 0.0), 1.0)
+    pitch += min(max(pitch_goal - pitch, -s.max_pitch_step_deg), s.max_pitch_step_deg)
+    reach += min(max(-s.reach_gain * dy, -s.max_step_m), s.max_step_m)
+    height = max(s.min_height_m, height + min(max(s.height_gain * dsize, -s.max_step_m), s.max_step_m))
+    # Too far out to point that steeply down: lean the gripper flatter, as a person reaching far does.
+    for flatter in range(0, 41, 5):
+        if (pose := kinematics.solve(joints, reach, height, pitch - flatter)) is not None:
+            pitch -= flatter
+            break
+    else:
+        raise ValueError(f"the arm cannot reach {reach * 100:.0f} cm out at {height * 100:.0f} cm high")
+    pose["shoulder_pan"] = joints["shoulder_pan"] + pan_sign * dx * hfov_deg * s.pan_gain
+    why = (f"cube {abs(dx) * 100:.0f}% {'right' if dx > 0 else 'left'}, {abs(dy) * 100:.0f}% "
+           f"{'low' if dy > 0 else 'high'}, {'big' if dsize > 0 else 'small'} by {abs(dsize) * 100:.0f}%: "
+           f"gripper to {reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down")
+    return pose, why
 
 
 def wrist_image(frame: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -93,56 +135,3 @@ class GraspPolicy:
                                 use_amp=False, task=self.cfg.grasp.task, robot_type="so101_follower")
         values = np.asarray(action.detach().cpu(), dtype=np.float64).reshape(-1)
         return dict(zip(JOINTS, values.tolist(), strict=True))
-
-
-@dataclass
-class Plan:
-    approach: list[dict[str, float]]   # waypoints from the survey pose to where the gripper closes, gripper open
-    lift: list[dict[str, float]]       # waypoints after closing, gripper squeezing
-    squeeze: float                     # gripper command that holds the cup
-    used: list[dict]                   # the blended takes: dataset, episode, cup, weight
-
-
-class ScriptedGrasp:
-    """Grasp by replaying demonstrations (models/grasp_table.json, made by yogurt.train.grasp_table).
-
-    Check leaves the arm in the survey pose with the cup centred left-right, so where the cup sits up-down in
-    the wrist picture says how far away it is. plan() takes the `neighbours` takes whose cup sat nearest to
-    this one in the picture and averages their paths, weighting closer ones more. shoulder_pan in the table
-    is relative to where each take started, so the path is replayed from wherever Check centred the cup."""
-
-    def __init__(self, file: Path, cfg):
-        self.cfg = cfg.grasp.scripted
-        table = json.loads(Path(file).read_text())
-        self.demos = table["demos"]
-        if not self.demos:
-            raise ValueError("the table holds no takes")
-        # The cup positions only mean something from the survey pose the takes started from (pan aside).
-        off = {j: abs(table["survey"][j] - cfg.poses.survey[j]) for j in BODY[1:]}
-        worst = max(off, key=off.get)
-        if off[worst] > self.cfg.survey_tolerance_deg:
-            raise ValueError(f"made from a different survey pose ({worst} {off[worst]:.0f}° off): rebuild it with "
-                             "`uv run python -m yogurt.train.grasp_table`")
-        self.cups = np.array([d["cup"][:2] for d in self.demos])
-        self.made = table.get("made", "?")
-
-    def plan(self, cup: tuple[float, float], pan: float) -> tuple[Plan | None, float]:
-        """The blended path for a cup centred at `cup` (fractions of the wrist picture) with the arm at `pan`,
-        and how far the nearest take's cup was. None if no take had its cup within max_cup_distance."""
-        distance = np.hypot(*(self.cups - np.asarray(cup)).T)
-        nearest = [int(i) for i in np.argsort(distance)[: self.cfg.neighbours]
-                   if distance[i] <= self.cfg.max_cup_distance]
-        if not nearest:
-            return None, float(distance.min())
-        weight = 1 / (distance[nearest] + 0.01)
-        weight /= weight.sum()
-
-        def blend(part: str) -> list[dict[str, float]]:
-            path = np.tensordot(weight, np.array([self.demos[i][part] for i in nearest]), axes=1)
-            path[:, 0] += pan
-            return [dict(zip(JOINTS, point.tolist(), strict=True)) for point in path]
-
-        used = [{"dataset": self.demos[i]["dataset"], "episode": self.demos[i]["episode"],
-                 "cup": self.demos[i]["cup"][:2], "weight": float(w)} for i, w in zip(nearest, weight, strict=True)]
-        squeeze = float(weight @ np.array([self.demos[i]["squeeze"] for i in nearest]))
-        return Plan(blend("approach"), blend("lift"), squeeze, used), float(distance.min())

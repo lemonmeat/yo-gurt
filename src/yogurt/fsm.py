@@ -22,10 +22,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import audio, config, dart, infer, lab, vision
+from . import audio, config, dart, infer, kinematics, lab, vision
 from .arm import BODY, Arm, ArmError
 from .collect import ImageCapture
-from .grasp import ScriptedGrasp
+from .grasp import Look, servo_step
 from .parse import Command, parse_command
 
 log = logging.getLogger("yogurt.fsm")
@@ -142,13 +142,11 @@ class Brain:
         if self.grab_model is not None and self.grab_model.crop != dict(self.cfg.handoff.wrist_crop):
             trained_on = self.grab_model.crop or "the whole picture"
             self.models["handoff_grab"] = f"ready, but trained on {trained_on}, not handoff.wrist_crop: retrain"
-        self.policy = self.grasp_table = None
-        if self.cfg.grasp.mode == "scripted":
-            self.grasp_table = attempt("grasp_table", lambda f: ScriptedGrasp(f, self.cfg))
-            self.models["act_grasp"] = "not loaded: grasp.mode is scripted"
-        elif self.cfg.grasp.mode == "act":
+        if self.cfg.grasp.mode == "act":
             self.policy = attempt("act_grasp", grasp_policy)
-            self.models.pop("grasp_table", None)
+        elif self.cfg.grasp.mode == "scripted":
+            self.policy = None
+            self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
         else:
             raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act or scripted")
 
@@ -561,55 +559,57 @@ class Brain:
         self.arm.hold()
         return "VERIFY"
 
+    async def _look(self) -> Look | None:
+        """The cube in the newest wrist frame, as fractions of the picture, or None if it is not seen."""
+        found = await self._detect()
+        if not found:
+            return None
+        x1, y1, x2, y2 = found[0].box
+        width, height = self.view["width"], self.view["height"]
+        return Look((x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (y2 - y1) / height)
+
     async def _scripted_grasp(self) -> str:
-        """Grasp without a learned policy (grasp.mode: scripted): measure where the cup sits in the wrist picture,
-        blend the paths of the demonstrations whose cup sat nearest (grasp.ScriptedGrasp), follow the blended
-        approach, squeeze, follow the blended lift."""
-        cfg, table, attempt = self.cfg.grasp.scripted, self.grasp_table, self.request.attempts
-        if table is None:
-            self.detail = ("No grasp table (models/grasp_table.json): build it from the Lab's demonstrations with "
-                           "`uv run python -m yogurt.train.grasp_table`. Until then grasp by hand, press Grasp done.")
-            while not self.take("grasped"):
-                await asyncio.sleep(0.1)
-            return "VERIFY"
-
-        self.detail = "Measuring where the cup sits in the wrist picture."
-        await asyncio.sleep(0.3)  # let the picture settle after Check's last turn
-        centres = []
-        for _ in range(cfg.measure_frames * 2):
-            if found := await self._detect():
-                x, y = found[0].centre
-                centres.append((x / self.view["width"], y / self.view["height"]))
-                if len(centres) >= cfg.measure_frames:
-                    break
-        if not centres:
-            self.say("lost sight of the cup before the grasp - looking for it again")
-            return "CHECK"
-        cup = tuple(np.median(centres, axis=0).tolist())
-        plan, nearest = table.plan(cup, self.arm.pos["shoulder_pan"])
-        self.view.update(table_cups=table.cups.tolist(), cup_at=cup,
-                         used_cups=[u["cup"] for u in plan.used] if plan else [])
-        if plan is None:
-            return self._give_up(f"the cup sits at ({cup[0]:.2f}, {cup[1]:.2f}) of the wrist picture, but the nearest "
-                                 f"demonstration had it {nearest:.2f} away (allowed {cfg.max_cup_distance}): record "
-                                 "takes with the cup there and rebuild the grasp table")
-        takes = ", ".join(f"{u['dataset']} #{u['episode']}" for u in plan.used)
-        self.say(f"cup at ({cup[0]:.2f}, {cup[1]:.2f}) of the wrist picture: replaying the blend of the "
-                 f"{len(plan.used)} nearest demonstration(s) ({takes})")
-
-        steps = [("approaching the cup", pose) for pose in plan.approach]
-        steps += [("closing the gripper on the cup", {"gripper": plan.squeeze})]
-        steps += [("lifting the cup", pose) for pose in plan.lift]
-        for number, (doing, pose) in enumerate(steps, 1):
+        """Grasp with no learned model (grasp.mode: scripted). Starting where Check left the arm (survey pose, cube
+        centred), open the gripper, then look and make one small move at a time (grasp.servo_step) until the cube
+        sits in the wrist picture where it sits between the jaws (grasp.script.target). Then close and lift."""
+        s, attempt = self.cfg.grasp.script, self.request.attempts
+        self.view["target"] = (s.target.x, s.target.y, s.target.size)
+        await self.arm.goto({"gripper": s.open_pct})
+        start, start_pitch, misses = None, kinematics.plane(self.arm.pos)[2], 0
+        for step in range(1, s.max_steps + 1):
             if self.take("grasped"):
-                self.say("operator says the grasp is done")
+                self.say("operator says the gripper is around the cube")
                 break
-            self.detail = (f"Scripted grasp (attempt {attempt}): {doing}, step {number} of {len(steps)}, "
-                           f"following {len(plan.used)} demonstration(s) whose cup sat where this one does.")
-            await self.arm.goto(pose, cfg.speed_dps)
-            if "shoulder_lift" not in pose:  # the squeeze: give the gripper time to close on the cup
-                self._watch_gripper(plan.squeeze)
-                await asyncio.sleep(cfg.squeeze_s)
+            await asyncio.sleep(s.settle_s)  # let the arm and the picture settle after the last move
+            look = await self._look()
+            if look is None:
+                misses += 1
+                if misses >= 4:
+                    self.say("lost sight of the cube on the way in - looking for it again")
+                    return "CHECK"
+                continue
+            misses, start = 0, start or look
+            try:
+                pose, why = servo_step(self.arm.pos, look, start, start_pitch, s, self.cfg.check.pan_sign,
+                                       self.cfg.cameras.wrist.hfov_deg)
+            except ValueError as e:
+                return self._give_up(f"{e} - move the cube closer")
+            self.detail = f"Scripted grasp (attempt {attempt}), step {step} of at most {s.max_steps}: {why}."
+            if pose is None:
+                self.say(f"{why} after {step} step(s) - closing the gripper")
+                break
+            await self.arm.goto(pose, s.speed_dps)
+        else:
+            self.say(f"the cube was not between the jaws after {s.max_steps} steps - looking for it again")
+            return "CHECK"
+        self.detail = "Closing the gripper on the cube."
+        await self.arm.goto({"gripper": s.squeeze_pct})
+        self._watch_gripper(s.squeeze_pct)
+        await asyncio.sleep(s.squeeze_s)
+        reach, height, pitch = kinematics.plane(self.arm.pos)
+        if (lifted := kinematics.solve(self.arm.pos, reach, height + s.lift_m, pitch)) is not None:
+            self.detail = f"Lifting the cube {s.lift_m * 100:.0f} cm."
+            await self.arm.goto(lifted, s.speed_dps)
         self.arm.hold()
         return "VERIFY"
 

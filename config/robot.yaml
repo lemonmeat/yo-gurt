@@ -61,16 +61,28 @@ grasp:
   n_action_steps: [100, 60, 30, 15]
   image_width: 640        # Lab demos record the wrist frame at this size (a trained policy uses its own)
   image_height: 360
-  # act: the ACT policy (models.act_grasp). scripted: no learned policy - replay the Lab demonstrations whose
-  # cup sat where this one sits in the wrist picture (models.grasp_table, `python -m yogurt.train.grasp_table`).
-  mode: scripted
-  scripted:
-    neighbours: 5           # demonstrations blended, closer cups weighted more
-    max_cup_distance: 0.06  # give up if no demonstration's cup sat this close (fraction of the wrist picture)
-    measure_frames: 5       # detections averaged to place the cup
-    speed_dps: 30           # how fast the arm follows the path
-    squeeze_s: 0.6          # wait after closing before lifting
-    survey_tolerance_deg: 5 # the table is refused if it was made from a survey pose further off than this
+  mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model
+  # Scripted grasp: from the survey pose, look at the wrist camera and make one small move at a time until the
+  # cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101 model
+  # (kinematics.py): reach and height of the point between the jaw tips, from the base.
+  script:
+    target: {x: 0.54, y: 0.80, size: 0.28}  # the cube between the open jaws: box centre and height, fractions of
+                            # the wrist picture (measured on the Lab's grasp demonstrations at the moment they closed)
+    tolerance: 0.03         # close the gripper when x, y and size are all this near the target
+    pitch_deg: 65           # gripper angle below horizontal near the cube (survey pose: 34); flatter if out of reach
+    max_pitch_step_deg: 8
+    reach_gain: 0.15        # metres of reach per picture-height the cube is off the target, up/down
+    height_gain: 0.25       # metres of height per picture-height the cube is too big/small
+    pan_gain: 0.5           # share of the cube's left/right angle turned per step
+    max_step_m: 0.03        # never move more than this per step
+    min_height_m: 0.035     # never take the jaw tips lower than this (the table is about 2 cm below)
+    open_pct: 50            # gripper opening on the way in
+    squeeze_pct: 0          # gripper command that holds the cube
+    squeeze_s: 0.6          # wait for the jaws to close before lifting
+    lift_m: 0.06
+    speed_dps: 30
+    settle_s: 0.3           # pause before each look, so the picture is sharp
+    max_steps: 30           # then give up and look for the cube again (Check)
 
 # DART: while recording grasp demonstrations, some takes send the follower leader + smooth noise but
 # save the clean leader pose as the action, so the policy learns to recover from drift (data/grasp_act).

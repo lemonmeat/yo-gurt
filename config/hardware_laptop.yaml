@@ -50,7 +50,6 @@ models:
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp           # LeRobot pretrained_model directory
   act_device: cpu                       # cpu | mps | cuda (on an M3 the CPU was faster than mps for ACT)
-  grasp_table: models/grasp_table.json   # grasp.mode scripted: `python -m yogurt.train.grasp_table` makes it
 
 asr:
   model: base.en          # faster-whisper model name

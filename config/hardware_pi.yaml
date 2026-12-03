@@ -49,7 +49,6 @@ models:
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp
   act_device: cpu
-  grasp_table: models/grasp_table.json   # grasp.mode scripted: `python -m yogurt.train.grasp_table` makes it
 
 asr:
   model: tiny.en         # base.en is more accurate but about 3x slower on the Pi
