@@ -1,0 +1,281 @@
+14:25:28 yogurt: config overlays: config/act_survey_40k.yaml
+14:25:30 yogurt.infer: loaded yogurt_detector.hef (Hailo, input 640x640)
+14:25:30 yogurt.infer: loaded grasp_verify.onnx (CPU, input 224x224)
+14:25:30 yogurt.infer: loaded handoff_grab.onnx (CPU, input 224x224)
+14:25:31 yogurt.audio: speech-to-text model 'tiny.en' ready
+14:25:37 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:25:37 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:25:42 yogurt.arm: arm connected on /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115398-if00
+14:25:42 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:42 -0500] "GET /api/status HTTP/1.1" 200 2646 "-" "curl/8.20.0"
+14:25:42 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:42 -0500] "GET /api/status HTTP/1.1" 200 2646 "-" "curl/8.20.0"
+14:25:43 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:43 -0500] "GET /api/grasp/policies HTTP/1.1" 200 934 "-" "curl/8.20.0"
+14:25:43 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:43 -0500] "GET /api/status HTTP/1.1" 200 2646 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:44 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:44 -0500] "GET /api/status HTTP/1.1" 200 2646 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:45 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:45 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:46 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:46 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:47 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:47 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:48 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:48 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:49 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:49 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:50 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:50 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:51 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:51 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:52 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:52 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:53 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:25:53 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:25:53 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:53 -0500] "GET /api/status HTTP/1.1" 200 2657 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:54 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:54 -0500] "GET /api/status HTTP/1.1" 200 2657 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:55 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:55 -0500] "GET /api/status HTTP/1.1" 200 2657 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:55 yogurt.fsm: [SAFE_STOP] grasp model is now act_survey/080000
+14:25:55 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:53 -0500] "POST /api/grasp/policy HTTP/1.1" 200 934 "-" "curl/8.20.0"
+14:25:55 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:55 -0500] "GET /api/status HTTP/1.1" 200 2723 "-" "curl/8.20.0"
+14:25:55 yogurt.fsm: [SAFE_STOP] grasp model is now the scripted grasp
+14:25:55 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:55 -0500] "POST /api/grasp/policy HTTP/1.1" 200 901 "-" "curl/8.20.0"
+14:25:55 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:55 -0500] "GET /api/status HTTP/1.1" 200 2848 "-" "curl/8.20.0"
+14:25:55 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:25:55 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:25:56 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:56 -0500] "GET /api/status HTTP/1.1" 200 2827 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:57 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:57 -0500] "GET /api/status HTTP/1.1" 200 2827 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:57 yogurt.fsm: [SAFE_STOP] grasp model is now act_survey/040000
+14:25:57 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:55 -0500] "POST /api/grasp/policy HTTP/1.1" 200 934 "-" "curl/8.20.0"
+14:25:57 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:57 -0500] "GET /api/status HTTP/1.1" 200 2914 "-" "curl/8.20.0"
+14:25:57 yogurt.app: POST /api/grasp/policy: unknown grasp model 'models/nope'
+14:25:57 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:57 -0500] "POST /api/grasp/policy HTTP/1.1" 400 214 "-" "curl/8.20.0"
+14:25:58 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:58 -0500] "GET /api/status HTTP/1.1" 200 2914 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:25:59 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:25:59 -0500] "GET /api/status HTTP/1.1" 200 2914 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:00 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:00 -0500] "GET /api/status HTTP/1.1" 200 2914 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:01 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:01 -0500] "GET /api/status HTTP/1.1" 200 2914 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:02 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:02 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:03 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:03 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:03 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:25:57 -0500] "GET /video/wrist?track=1 HTTP/1.1" 200 0 "-" "curl/8.20.0"
+14:26:04 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:04 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:05 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:05 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:06 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:06 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:06 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:06 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:07 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:07 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:07 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:07 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:07 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:07 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:08 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:08 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:08 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:08 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:09 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:09 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:09 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:09 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:09 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:09 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:10 yogurt.vision: face #1 is back (looks 0.54 alike, 1 deg from where it was last seen)
+14:26:10 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:10 -0500] "GET /api/status HTTP/1.1" 200 2962 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:10 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:10 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:10 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:10 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:11 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:11 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:11 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:11 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:11 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:11 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:12 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:12 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:12 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:12 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:12 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:12 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:12 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:12 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:13 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:13 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:13 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:13 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:13 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:13 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:14 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:14 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:14 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:14 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:14 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:14 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:15 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:15 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:15 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:15 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:15 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:15 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:16 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:16 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:16 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:16 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:16 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:16 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:17 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:17 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:17 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:17 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:17 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:17 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:18 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:18 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:18 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:18 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:18 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:18 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:19 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:19 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:19 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:19 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:19 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:19 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:19 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:19 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:20 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:20 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:20 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:20 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:20 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:20 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:21 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:21 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:21 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:21 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:21 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:21 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:21 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:21 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:22 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:22 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:22 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:22 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:22 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:22 -0500] "GET /api/status HTTP/1.1" 200 2963 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:23 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:23 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:23 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:23 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:23 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:23 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:24 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:24 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:24 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:24 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:25 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:25 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:25 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:25 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:26 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:26 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:26 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:26 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:27 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:27 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:27 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:27 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:28 yogurt.vision: face #1 is back (looks 0.50 alike, 0 deg from where it was last seen)
+14:26:28 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:28 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:29 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:29 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:30 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:30 -0500] "GET /api/status HTTP/1.1" 200 2964 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:30 yogurt.arm: arm released (program stopped)
+Loading weights from local directory
+
+  Yo-gurt (pi)   user gurt / password gurt
+    http://127.0.0.1:8080   (this machine)
+    http://gurt.local:8080   (other machines, by name)
+    http://10.9.87.2:8080   (other machines, by IP)
+
+Loading weights from local directory
+Loading weights from local directory
+14:26:35 yogurt: config overlays: config/act_survey_40k.yaml
+14:26:37 yogurt.infer: loaded yogurt_detector.hef (Hailo, input 640x640)
+14:26:37 yogurt.infer: loaded grasp_verify.onnx (CPU, input 224x224)
+14:26:37 yogurt.infer: loaded handoff_grab.onnx (CPU, input 224x224)
+14:26:38 yogurt.audio: speech-to-text model 'tiny.en' ready
+14:26:42 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:26:42 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:26:43 yogurt.arm: arm connected on /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115398-if00
+14:26:44 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:44 -0500] "GET /api/status HTTP/1.1" 200 2645 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:44 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:26:44 -0500] "GET /api/status HTTP/1.1" 200 2645 "-" "curl/8.20.0"
+14:26:45 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:45 -0500] "GET /api/status HTTP/1.1" 200 2645 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:46 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:46 -0500] "GET /api/status HTTP/1.1" 200 2649 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:47 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:47 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:48 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:48 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:49 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:49 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:50 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:50 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:51 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:51 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:52 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:52 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:52 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:26:44 -0500] "GET /video/wrist?track=1 HTTP/1.1" 200 0 "-" "curl/8.20.0"
+14:26:53 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:26:53 -0500] "GET /api/status HTTP/1.1" 200 2650 "-" "curl/8.20.0"
+14:26:53 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:53 -0500] "GET /api/status HTTP/1.1" 200 2650 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:54 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:54 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:55 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:55 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:56 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:56 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:57 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:57 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:58 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:58 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:26:59 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:26:59 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:00 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:00 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:01 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:01 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:02 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:02 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:03 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:03 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:04 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:04 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:05 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:05 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:06 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:06 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:07 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:07 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:08 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:08 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:27:08 -0500] "GET /api/status HTTP/1.1" 200 2701 "-" "curl/8.20.0"
+14:27:09 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:09 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:10 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:10 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:11 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:11 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:12 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:12 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:13 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:13 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:14 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:14 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:14 yogurt.vision: face #1 is back (looks 0.33 alike, 11 deg from where it was last seen)
+14:27:15 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:15 -0500] "GET /api/status HTTP/1.1" 200 2700 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:16 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:16 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:17 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:17 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:18 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:18 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:19 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:19 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:20 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:20 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:21 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:21 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:22 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:22 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:23 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:23 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:24 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:25 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:25 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:26 -0500] "GET /api/status HTTP/1.1" 200 2700 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:26 yogurt.arm: arm released (program stopped)
+Loading weights from local directory
+
+  Yo-gurt (pi)   user gurt / password gurt
+    http://127.0.0.1:8080   (this machine)
+    http://gurt.local:8080   (other machines, by name)
+    http://10.9.87.2:8080   (other machines, by IP)
+
+14:27:32 yogurt: config overlays: config/act_survey_40k.yaml
+14:27:32 yogurt.infer: loaded yogurt_detector.hef (Hailo, input 640x640)
+14:27:32 yogurt.infer: loaded grasp_verify.onnx (CPU, input 224x224)
+14:27:33 yogurt.infer: loaded handoff_grab.onnx (CPU, input 224x224)
+14:27:33 yogurt.audio: speech-to-text model 'tiny.en' ready
+14:27:37 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:27:37 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:27:39 yogurt.arm: arm connected on /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115398-if00
+14:27:39 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:39 -0500] "GET /api/status HTTP/1.1" 200 2645 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:40 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:27:40 -0500] "GET /api/status HTTP/1.1" 200 2645 "-" "curl/8.20.0"
+14:27:40 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:40 -0500] "GET /api/status HTTP/1.1" 200 2693 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:41 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:41 -0500] "GET /api/status HTTP/1.1" 200 2697 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:42 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:42 -0500] "GET /api/status HTTP/1.1" 200 2697 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:43 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:43 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:44 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:44 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:45 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:45 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:46 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:46 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:47 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:47 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:48 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:27:40 -0500] "GET /video/wrist?track=1 HTTP/1.1" 200 0 "-" "curl/8.20.0"
+14:27:48 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:48 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:49 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:49 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:50 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:50 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:51 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:51 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:52 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:52 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:53 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:53 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:54 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:54 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:55 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:55 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:56 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:56 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:57 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:57 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:58 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:58 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:27:59 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:27:59 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:00 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:00 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:01 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:01 -0500] "GET /api/status HTTP/1.1" 200 2699 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:01 yogurt.vision: face #1 is back (looks 0.32 alike, 8 deg from where it was last seen)
+14:28:02 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:02 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:03 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:03 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:04 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:04 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:05 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:05 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:06 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:06 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:07 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:07 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:07 yogurt.vision: face #1 is back (looks 0.31 alike, 10 deg from where it was last seen)
+14:28:08 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:08 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:09 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:09 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:10 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:10 -0500] "GET /api/status HTTP/1.1" 200 2700 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:11 yogurt.arm: arm released (program stopped)
+Loading weights from local directory
+
+  Yo-gurt (pi)   user gurt / password gurt
+    http://127.0.0.1:8080   (this machine)
+    http://gurt.local:8080   (other machines, by name)
+    http://10.9.87.2:8080   (other machines, by IP)
+
+14:28:16 yogurt: config overlays: config/act_survey_40k.yaml
+14:28:17 yogurt.infer: loaded yogurt_detector.hef (Hailo, input 640x640)
+14:28:17 yogurt.infer: loaded grasp_verify.onnx (CPU, input 224x224)
+14:28:17 yogurt.infer: loaded handoff_grab.onnx (CPU, input 224x224)
+14:28:17 yogurt.audio: speech-to-text model 'tiny.en' ready
+14:28:21 root: No accelerated backend detected. Using default cpu, this will be slow.
+14:28:21 lerobot.configs.policies: Device 'cuda' is not available. Switching to 'cpu'.
+14:28:23 yogurt.arm: arm connected on /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115398-if00
+14:28:23 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:23 -0500] "GET /api/status HTTP/1.1" 200 2694 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:23 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:28:23 -0500] "GET /api/status HTTP/1.1" 200 2694 "-" "curl/8.20.0"
+14:28:23 aiohttp.access: 127.0.0.1 [03/Dec/2026:14:28:23 -0500] "GET /api/status HTTP/1.1" 200 2694 "-" "curl/8.20.0"
+14:28:24 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:24 -0500] "GET /api/status HTTP/1.1" 200 2696 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:25 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:25 -0500] "GET /api/status HTTP/1.1" 200 2694 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:26 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:26 -0500] "GET /api/status HTTP/1.1" 200 2698 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:27 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:27 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:28 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:28 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:29 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:29 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:30 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:30 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:31 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:31 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:32 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:32 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:33 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:33 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:34 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:34 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:35 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:35 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:36 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:36 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:37 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:37 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:38 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:38 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:39 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:39 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:40 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:40 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:41 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:41 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:42 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:42 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+14:28:43 aiohttp.access: 172.20.216.5 [03/Dec/2026:14:28:43 -0500] "GET /api/status HTTP/1.1" 200 2701 "http://10.9.87.2:8080/lab" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
