@@ -38,7 +38,7 @@ The program starts in **Safe Stop**: the arm holds wherever it is and nothing mo
 | **Listen** | Records the command. Estimates who is speaking from the two microphones (time difference → bearing) and from mouth movement on each face; turns the arm to face them. No speech in 4 s → Idle. | YuNet face detector (bundled) | — |
 | **Parse** | Speech → text → "is this a yogurt request, and for whom?" "me" → the requester; "him/her/a name" → the other person nearest the requester. | faster-whisper, `gemma3:1b` via Ollama | type the command |
 | **Check** | Raises the wrist camera, sweeps left → right until it sees a cup, then turns until the cup is centred. That is the pre-grasp pose. Nothing found → Idle. | `yogurt_detector.onnx` | **Yogurt centred** button |
-| **Grasp** | Runs the ACT policy for `grasp.duration_s`. | `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
+| **Grasp** | `grasp.mode: scripted`: replays the blended paths of the demonstrations whose cup sat where this one sits in the wrist picture. `act`: runs the ACT policy for `grasp.duration_s`. | `models/grasp_table.json` (built from the demonstrations) or `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
 | **Verify** | Lifts the cup in front of the wrist camera and asks "is it held?". No → back to Check, for as long as it takes. | `grasp_verify.onnx` (you train it) | **Held / Not held** |
 | **Handoff** | Turns to the target person, reaches out, waits for a hand to take the cup, lets go. Nobody in 10 s → puts the cup back where the gripper closed on it. | `handoff_grab.onnx` (you train it) | **Taken** |
 | **Return** | Back to the `idle` pose, then Idle. | — | — |
@@ -92,6 +92,7 @@ that trains its model. Each folder has its own instructions:
 | Wake word | Lab → Wake word | [data/wake_word](data/wake_word/README.md) | `uv run python -m yogurt.train.wake_word` | `models/wake_word.onnx` |
 | Yogurt detector | Lab → Wrist images | [data/yogurt_detection](data/yogurt_detection/README.md) | `uv run python -m yogurt.train.detector train` | `models/yogurt_detector.onnx` |
 | Grasp (ACT) | Lab → Grasp demonstrations | [data/grasp_act](data/grasp_act/README.md) | `lerobot-train …` (the Lab shows it) | `models/act_grasp/` |
+| Grasp (scripted) | the same demonstrations, from the survey pose | [data/grasp_act](data/grasp_act/README.md#scripted-grasp-no-learned-policy) | `uv run python -m yogurt.train.grasp_table` (seconds, no GPU) | `models/grasp_table.json` |
 | Grasp verification | Lab → Wrist images | [data/grasp_verify](data/grasp_verify/README.md) | `uv run python -m yogurt.train.classifier grasp_verify` | `models/grasp_verify.onnx` |
 | Hand-off | Lab → Wrist images | [data/handoff_grab](data/handoff_grab/README.md) | `uv run python -m yogurt.train.classifier handoff_grab` | `models/handoff_grab.onnx` |
 
@@ -172,7 +173,7 @@ src/yogurt/arm.py        the arm and its safety limits
 src/yogurt/audio.py      microphone, voice direction, wake word, speech-to-text
 src/yogurt/vision.py     faces and mouth movement, yogurt detector, classifiers
 src/yogurt/parse.py      the language-model command parser
-src/yogurt/grasp.py      ACT policy runner
+src/yogurt/grasp.py      ACT policy runner and the scripted grasp
 src/yogurt/collect.py    wake-word clips, wrist-image bursts and detector boxes: record, list, move, delete
 src/yogurt/lab.py        grasp demonstration datasets: recording sessions, episode deletion
 src/yogurt/static/       index.html (the robot page), lab.html (the Lab)

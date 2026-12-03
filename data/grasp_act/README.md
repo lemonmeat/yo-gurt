@@ -147,6 +147,30 @@ LeRobot dataset, private by default. The first time, paste an access token with 
 (`~/.cache/huggingface/token`). Upload the `-clean` copy to share the cleaned version. It carries
 the original video files whole, so footage from disabled takes is in them, but not in the index.
 
+## Scripted grasp (no learned policy)
+
+With `grasp.mode: scripted` in `config/robot.yaml` the robot does not run ACT. It replays these same
+demonstrations instead:
+
+```bash
+uv run python -m yogurt.train.grasp_table            # every dataset; or name some: ... grasp_1201_consistent
+```
+
+That writes `models/grasp_table.json` in under a minute, on the Pi too. For every take that starts from the
+survey pose it stores where the yogurt detector saw the cup in the first wrist picture, and the path the arm
+took: 10 waypoints up to the moment the gripper closed, 4 while it lifted. In Grasp the robot measures where
+the cup sits now, blends the paths of the `grasp.scripted.neighbours` takes whose cup sat nearest (closer ones
+count more) and follows that, from wherever Check centred the cup. The wrist video shows every take's cup as a
+grey dot, the ones being replayed in yellow and this cup as an orange cross.
+
+- Only takes recorded with **Start each episode from the survey pose** can be used: the cup's height in
+  the picture only says how far away it is when the camera looks from the survey pose.
+- Rebuild after recording more takes, re-teaching the survey pose (the robot refuses a table made from
+  another survey pose) or changing the yogurt detector.
+- A cup further than `grasp.scripted.max_cup_distance` from every take's cup is not attempted: record takes
+  with the cup there. Spread takes over the whole reach; it has no way to grasp a cup where nobody has.
+- Grasp the same way every time. The paths of different takes are averaged joint by joint.
+
 ## Train
 
 The Lab shows this command for the dataset on screen (with **Copy**); for a dataset called `<name>`:

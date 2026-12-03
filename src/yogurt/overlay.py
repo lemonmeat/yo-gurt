@@ -3,7 +3,8 @@
 Base camera:  every face with its role (REQUESTER / OTHER / TARGET) and mouth movement, the direction
               the microphones hear the voice from, and where the arm is pointing.
 Wrist camera: yogurt detections, how far the cup is from the centre line, and the live answers of the
-              grasp-verification and hand-off models; in Handoff and Safe Stop, the square of the
+              grasp-verification and hand-off models; in a scripted grasp, where the demonstrations' cups
+              sat and which of them are being replayed; in Handoff and Safe Stop, the square of the
               picture the hand-off model looks at (handoff.wrist_crop).
 
 The state and its 'why' sentence are not drawn here: the pages show them as text next to the feeds,
@@ -106,6 +107,14 @@ def draw_wrist(frame: np.ndarray, brain) -> np.ndarray:
         if i == 0 and brain.state == "CHECK":
             centre = ((x1 + x2) // 2, (y1 + y2) // 2)
             cv2.arrowedLine(img, centre, (width // 2, centre[1]), ORANGE, 2, tipLength=0.15)
+    if (cup := view.get("cup_at")) is not None:  # scripted grasp: which demonstrations it is replaying, and why
+        for x, y in view["table_cups"]:
+            cv2.circle(img, (int(x * width), int(y * height)), 3, GREY, -1)
+        for x, y in view["used_cups"]:
+            cv2.circle(img, (int(x * width), int(y * height)), 7, YELLOW, 2)
+        point = (int(cup[0] * width), int(cup[1] * height))
+        cv2.drawMarker(img, point, ORANGE, cv2.MARKER_CROSS, 22, 2)
+        _label(img, f"replaying the {len(view['used_cups'])} demos with a cup here (yellow)", 10, 22, YELLOW)
     if brain.state in ("HANDOFF", "SAFE_STOP"):  # the square the hand-off model looks at
         x1, y1, x2, y2 = vision.crop_box(width, height, brain.cfg.handoff.wrist_crop)
         cv2.rectangle(img, (x1, y1), (x2, y2), WHITE, 2)

@@ -25,6 +25,7 @@ import numpy as np
 from . import audio, config, dart, infer, lab, vision
 from .arm import BODY, Arm, ArmError
 from .collect import ImageCapture
+from .grasp import ScriptedGrasp
 from .parse import Command, parse_command
 
 log = logging.getLogger("yogurt.fsm")
@@ -141,7 +142,15 @@ class Brain:
         if self.grab_model is not None and self.grab_model.crop != dict(self.cfg.handoff.wrist_crop):
             trained_on = self.grab_model.crop or "the whole picture"
             self.models["handoff_grab"] = f"ready, but trained on {trained_on}, not handoff.wrist_crop: retrain"
-        self.policy = attempt("act_grasp", grasp_policy)
+        self.policy = self.grasp_table = None
+        if self.cfg.grasp.mode == "scripted":
+            self.grasp_table = attempt("grasp_table", lambda f: ScriptedGrasp(f, self.cfg))
+            self.models["act_grasp"] = "not loaded: grasp.mode is scripted"
+        elif self.cfg.grasp.mode == "act":
+            self.policy = attempt("act_grasp", grasp_policy)
+            self.models.pop("grasp_table", None)
+        else:
+            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act or scripted")
 
     # ---- plumbing ---------------------------------------------------------------------------
 
@@ -433,7 +442,7 @@ class Brain:
             return []
         found = await asyncio.to_thread(self.detector.detect, frame, self.cfg.check.confidence)
         self.view["detections"] = [(d.box, d.score, d.label) for d in found]
-        self.view["width"] = frame.shape[1]
+        self.view["height"], self.view["width"] = frame.shape[:2]
         return found
 
     def _give_up(self, why: str) -> str:
@@ -527,6 +536,8 @@ class Brain:
                 return await self._demonstrate()
             finally:
                 self.session.discard()  # never keep half an episode when the state is interrupted
+        if cfg.mode == "scripted":
+            return await self._scripted_grasp()
         if self.policy is None:
             self.detail = ("No trained grasp policy (models/act_grasp). Record demonstrations and train one; "
                            "until then grasp by hand and press Grasp done.")
@@ -547,6 +558,58 @@ class Brain:
                            f"{elapsed:.0f}/{cfg.duration_s} s, chunk {self.policy.replans} runs "
                            f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
             await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
+        self.arm.hold()
+        return "VERIFY"
+
+    async def _scripted_grasp(self) -> str:
+        """Grasp without a learned policy (grasp.mode: scripted): measure where the cup sits in the wrist picture,
+        blend the paths of the demonstrations whose cup sat nearest (grasp.ScriptedGrasp), follow the blended
+        approach, squeeze, follow the blended lift."""
+        cfg, table, attempt = self.cfg.grasp.scripted, self.grasp_table, self.request.attempts
+        if table is None:
+            self.detail = ("No grasp table (models/grasp_table.json): build it from the Lab's demonstrations with "
+                           "`uv run python -m yogurt.train.grasp_table`. Until then grasp by hand, press Grasp done.")
+            while not self.take("grasped"):
+                await asyncio.sleep(0.1)
+            return "VERIFY"
+
+        self.detail = "Measuring where the cup sits in the wrist picture."
+        await asyncio.sleep(0.3)  # let the picture settle after Check's last turn
+        centres = []
+        for _ in range(cfg.measure_frames * 2):
+            if found := await self._detect():
+                x, y = found[0].centre
+                centres.append((x / self.view["width"], y / self.view["height"]))
+                if len(centres) >= cfg.measure_frames:
+                    break
+        if not centres:
+            self.say("lost sight of the cup before the grasp - looking for it again")
+            return "CHECK"
+        cup = tuple(np.median(centres, axis=0).tolist())
+        plan, nearest = table.plan(cup, self.arm.pos["shoulder_pan"])
+        self.view.update(table_cups=table.cups.tolist(), cup_at=cup,
+                         used_cups=[u["cup"] for u in plan.used] if plan else [])
+        if plan is None:
+            return self._give_up(f"the cup sits at ({cup[0]:.2f}, {cup[1]:.2f}) of the wrist picture, but the nearest "
+                                 f"demonstration had it {nearest:.2f} away (allowed {cfg.max_cup_distance}): record "
+                                 "takes with the cup there and rebuild the grasp table")
+        takes = ", ".join(f"{u['dataset']} #{u['episode']}" for u in plan.used)
+        self.say(f"cup at ({cup[0]:.2f}, {cup[1]:.2f}) of the wrist picture: replaying the blend of the "
+                 f"{len(plan.used)} nearest demonstration(s) ({takes})")
+
+        steps = [("approaching the cup", pose) for pose in plan.approach]
+        steps += [("closing the gripper on the cup", {"gripper": plan.squeeze})]
+        steps += [("lifting the cup", pose) for pose in plan.lift]
+        for number, (doing, pose) in enumerate(steps, 1):
+            if self.take("grasped"):
+                self.say("operator says the grasp is done")
+                break
+            self.detail = (f"Scripted grasp (attempt {attempt}): {doing}, step {number} of {len(steps)}, "
+                           f"following {len(plan.used)} demonstration(s) whose cup sat where this one does.")
+            await self.arm.goto(pose, cfg.speed_dps)
+            if "shoulder_lift" not in pose:  # the squeeze: give the gripper time to close on the cup
+                self._watch_gripper(plan.squeeze)
+                await asyncio.sleep(cfg.squeeze_s)
         self.arm.hold()
         return "VERIFY"
 
