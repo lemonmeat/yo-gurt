@@ -571,11 +571,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Yo-gurt robot interface")
     parser.add_argument("machine", nargs="?", default="laptop", help="which config/hardware_<machine>.yaml to use")
     parser.add_argument("--sim", action="store_true", help="simulate the arm (no servos needed)")
+    parser.add_argument("--config", action="append", default=[], metavar="FILE",
+                        help="another YAML file merged over robot.yaml and the hardware file (repeatable)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "huggingface_hub", "faster_whisper"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    cfg = config.load(args.machine)
+    cfg = config.load(args.machine, args.config)
+    if args.config:
+        logging.getLogger("yogurt").info("config overlays: %s", ", ".join(args.config))
     if args.sim:
         cfg.arm["port"] = "sim"
     brain = Brain(cfg, Arm(cfg), Mic(cfg), Camera("wrist", cfg.cameras.wrist), Camera("base", cfg.cameras.base))

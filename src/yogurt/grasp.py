@@ -19,6 +19,8 @@ import numpy as np
 from . import kinematics
 from .arm import JOINTS
 
+SURVEY = "observation.images.survey"   # a two-camera policy's second camera: the attempt's first wrist frame
+
 
 @dataclass
 class Look:
@@ -128,26 +130,39 @@ class GraspPolicy:
         if not self.schedule or not all(1 <= s <= chunk for s in self.schedule):
             raise ValueError(f"grasp.n_action_steps is {steps}: each value must be between 1 and the policy's "
                              f"chunk_size {chunk}")
+        self.survey_camera = None   # set below; reset() here only clears the action queue
         self.reset()
         self.policy.to(self.device).eval()
         self.preprocess, self.postprocess = make_pre_post_processors(
             self.policy.config, pretrained_path=str(folder),
             preprocessor_overrides={"device_processor": {"device": self.device.type}},
         )
-        cameras = self.policy.config.image_features
+        # One camera (the live wrist picture), or two: the wrist plus SURVEY, the wrist frame the attempt started
+        # with (survey pose, cube centred by Check), held fixed for the whole attempt (yogurt-train's
+        # make_survey_dataset.py builds such datasets).
+        cameras = dict(self.policy.config.image_features)
+        self.survey_camera = SURVEY if SURVEY in cameras else None
+        if self.survey_camera:
+            cameras.pop(SURVEY)
         if len(cameras) != 1:
-            raise ValueError(f"the grasp policy must take one camera (the wrist), not {list(cameras) or 'none'}")
+            raise ValueError(f"the grasp policy must take the wrist camera (and optionally {SURVEY}), not "
+                             f"{list(self.policy.config.image_features) or 'none'}")
         (self.camera, feature), = cameras.items()   # e.g. "observation.images.wrist"
         _, self.image_height, self.image_width = feature.shape   # channels first
+        self.survey = None
 
-    def reset(self) -> None:
+    def reset(self, survey: np.ndarray | None = None) -> None:
         """Call before each grasp attempt: forget the previous attempt's planned actions and restart the
-        step schedule."""
+        step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it."""
         # LeRobot sizes the action queue from n_action_steps on reset: size it for the largest step count.
         self.policy.config.n_action_steps = max(self.schedule)
         self.policy.reset()
         self.replans = 0      # chunks predicted so far in this attempt
         self.steps = self.schedule[0]   # steps run from the current chunk
+        if self.survey_camera:
+            if survey is None:
+                raise ValueError("this grasp policy also takes the survey picture: pass reset() the first frame")
+            self.survey = wrist_image(survey, self.image_width, self.image_height)
 
     def act(self, frame: np.ndarray, joints: dict[str, float]) -> dict[str, float]:
         """One control step: wrist frame (BGR, as the camera gives it) + joint positions -> joint targets."""
@@ -162,6 +177,8 @@ class GraspPolicy:
             self.camera: wrist_image(frame, self.image_width, self.image_height),
             "observation.state": np.array([joints[j] for j in JOINTS], dtype=np.float32),
         }
+        if self.survey_camera:
+            observation[self.survey_camera] = self.survey
         action = predict_action(observation, self.policy, self.device, self.preprocess, self.postprocess,
                                 use_amp=False, task=self.cfg.grasp.task, robot_type="so101_follower")
         values = np.asarray(action.detach().cpu(), dtype=np.float64).reshape(-1)

@@ -542,7 +542,10 @@ class Brain:
             while not self.take("grasped"):
                 await asyncio.sleep(0.1)
             return "VERIFY"
-        self.policy.reset()
+        survey = self.wrist.read()   # the frame Check ended on: a two-camera policy keeps it as its survey picture
+        if survey is None:
+            raise RuntimeError("no wrist camera picture at the start of the grasp")
+        self.policy.reset(survey)
         period, started = 1.0 / cfg.fps, time.monotonic()
         while (elapsed := time.monotonic() - started) < cfg.duration_s and not self.take("grasped"):
             tick = time.monotonic()

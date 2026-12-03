@@ -39,14 +39,21 @@ def _merge(base: dict, extra: dict) -> dict:
     return base
 
 
-def load(machine: str) -> Cfg:
-    """machine is the suffix of a config/hardware_<machine>.yaml file, e.g. 'laptop' or 'pi'."""
+def load(machine: str, extra: list[str] | tuple[str, ...] = ()) -> Cfg:
+    """machine is the suffix of a config/hardware_<machine>.yaml file, e.g. 'laptop' or 'pi'. extra: more YAML
+    files (paths from the repository root) merged on top, in order, e.g. config/act_survey.yaml: an experiment's
+    settings without touching robot.yaml or the hardware file."""
     hardware = ROOT / "config" / f"hardware_{machine}.yaml"
     if not hardware.exists():
         known = sorted(p.stem.removeprefix("hardware_") for p in hardware.parent.glob("hardware_*.yaml"))
         raise SystemExit(f"No {hardware}. Known machines: {', '.join(known)}")
     cfg = yaml.safe_load((ROOT / "config" / "robot.yaml").read_text())
     _merge(cfg, yaml.safe_load(hardware.read_text()))
+    for overlay in extra:
+        file = path(overlay)
+        if not file.exists():
+            raise SystemExit(f"No config file {file}")
+        _merge(cfg, yaml.safe_load(file.read_text()) or {})
     cfg["machine"] = machine
     cfg["poses"] = yaml.safe_load(POSES_FILE.read_text())
     return _wrap(cfg)

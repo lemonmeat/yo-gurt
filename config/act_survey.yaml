@@ -1,0 +1,9 @@
+# The two-camera ACT grasp policy (live wrist + the survey picture Check ended on), trained on Adroit as job
+# 3501864 (80k steps, batch 8) on the 108 survey-start takes. Merged over robot.yaml and hardware_pi.yaml:
+#   uv run yogurt pi --config config/act_survey.yaml
+
+grasp:
+  mode: act
+
+models:
+  act_grasp: models/act_survey/080000/pretrained_model/
