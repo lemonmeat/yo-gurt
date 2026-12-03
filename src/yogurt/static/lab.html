@@ -899,9 +899,9 @@ function renderRecording(ses) {
   $("r-rerec").disabled = ses.phase !== "recording" || pressed === ses.phase_id;
 }
 
-function feed(on) {  // the wrist stream only runs while it is on screen
+function feed(on) {  // the wrist stream only runs while it is on screen; track=1: live cube tracking on it
   const img = $("r-feed");
-  if (on && !img.getAttribute("src")) img.src = location.origin + "/video/wrist";
+  if (on && !img.getAttribute("src")) img.src = location.origin + "/video/wrist?track=1";
   if (!on && img.getAttribute("src")) img.removeAttribute("src");
 }
 

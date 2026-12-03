@@ -13,6 +13,7 @@ open only while the robot is in Check, Grasp or Safe Stop (paused); entering any
 """
 
 import asyncio
+import json
 import logging
 import random
 import threading
@@ -29,6 +30,12 @@ from .grasp import Look, Start, progress, servo_step
 from .parse import Command, parse_command
 
 log = logging.getLogger("yogurt.fsm")
+
+
+def policy_name(folder: str) -> str:
+    """A grasp policy folder as the UI shows it: models/act_survey/040000/pretrained_model -> act_survey/040000."""
+    name = str(folder).strip("/").removeprefix("models/")
+    return name.removesuffix("/pretrained_model") or name
 
 STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "SAFE_STOP", "KILLED"]
 SESSION_STATES = ("CHECK", "GRASP", "SAFE_STOP")  # a recording session survives only these
@@ -79,6 +86,9 @@ class Brain:
         self._why = ""
         self._gripper_closed = False
         self.slm_status = "loading…"
+        self.cube_track = vision.CubeTrack(100)   # the Lab's live cube tracking (_track_cube)
+        self.tracking = 0                         # how many tracked wrist feeds are open
+        self.switching_policy = False
         self.load_models()
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
 
@@ -143,12 +153,68 @@ class Brain:
             trained_on = self.grab_model.crop or "the whole picture"
             self.models["handoff_grab"] = f"ready, but trained on {trained_on}, not handoff.wrist_crop: retrain"
         if self.cfg.grasp.mode == "act":
+            self.policy = None   # let the old policy go before the new one is loaded: the Pi has little memory
             self.policy = attempt("act_grasp", grasp_policy)
+            if self.policy is not None:
+                self.models["act_grasp"] = f"ready: {policy_name(paths.act_grasp)}"
         elif self.cfg.grasp.mode == "scripted":
             self.policy = None
             self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
         else:
             raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act or scripted")
+
+    def grasp_policies(self) -> dict:
+        """The grasp choices for the UI: every ACT policy folder under models/ (one with LeRobot's config.json of
+        type act), plus the scripted grasp; and which one is in use."""
+        found = []
+        for file in sorted(config.path("models").rglob("config.json")):
+            try:
+                spec = json.loads(file.read_text())
+            except (OSError, ValueError):
+                continue
+            if spec.get("type") != "act":
+                continue
+            folder = str(file.parent.relative_to(config.ROOT))
+            cameras = [k.rsplit(".", 1)[-1] for k, v in spec.get("input_features", {}).items()
+                       if v.get("type") == "VISUAL"]
+            found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
+        current = ("scripted" if self.cfg.grasp.mode == "scripted"
+                   else str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
+        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found],
+                "current": current, "switching": self.switching_policy}
+
+    def use_grasp_policy(self, choice: str) -> None:
+        """Grasp with this policy folder (an id from grasp_policies) or "scripted" from now on. Blocks while the
+        policy loads (a few seconds): call it from a thread. Only in Idle or Safe Stop, never mid-grasp."""
+        if self.state not in ("IDLE", "SAFE_STOP"):
+            raise RuntimeError("choose the grasp model in Idle or Safe Stop")
+        if self.switching_policy:
+            raise RuntimeError("a grasp model is already loading")
+        known = {p["id"] for p in self.grasp_policies()["policies"]}
+        if choice not in known:
+            raise ValueError(f"unknown grasp model {choice!r}")
+        self.switching_policy = True
+        try:
+            if choice == "scripted":
+                self.cfg.grasp["mode"] = "scripted"
+                self.policy = None
+                self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
+            else:
+                self.cfg.grasp["mode"] = "act"
+                self.cfg.models["act_grasp"] = choice
+                self.models["act_grasp"] = f"loading {policy_name(choice)}…"
+                from .grasp import GraspPolicy
+                self.policy = None
+                try:
+                    self.policy = GraspPolicy(config.path(choice), self.cfg)
+                    self.models["act_grasp"] = f"ready: {policy_name(choice)}"
+                except Exception as e:
+                    log.exception("loading grasp policy %s", choice)
+                    self.models["act_grasp"] = f"error loading {policy_name(choice)}: {e}"
+                    raise
+            self.say(f"grasp model is now {'the scripted grasp' if choice == 'scripted' else policy_name(choice)}")
+        finally:
+            self.switching_policy = False
 
     # ---- plumbing ---------------------------------------------------------------------------
 
@@ -251,6 +317,7 @@ class Brain:
 
     async def run(self) -> None:
         watcher = asyncio.ensure_future(self._watch())
+        tracker = asyncio.ensure_future(self._track_cube())
         try:
             while True:
                 following, why = self.state, ""
@@ -276,8 +343,34 @@ class Brain:
                 self.say(f"entered {following}" + (f" ({why})" if why else ""))
         finally:
             watcher.cancel()
+            tracker.cancel()
             if self._task is not None:
                 self._task.cancel()
+
+    async def _track_cube(self) -> None:
+        """While someone watches a tracked wrist feed (the Lab's recording view, /video/wrist?track=1), run the
+        yogurt detector on every new wrist frame and keep where the cube was (self.cube_track). Nobody watching:
+        nothing runs. On the AI HAT+ 2 a frame takes ~20 ms; on the CPU it falls behind and skips frames."""
+        seen = 0.0
+        while True:
+            await asyncio.sleep(0.005)
+            if not self.tracking or self.detector is None:
+                if self.cube_track.frames:
+                    self.cube_track.clear()   # a new viewer starts with a fresh history
+                await asyncio.sleep(0.1)
+                continue
+            if self.wrist.stamp == seen or (frame := self.wrist.read()) is None:
+                continue
+            seen = self.wrist.stamp
+            try:
+                started = time.monotonic()
+                found = await asyncio.to_thread(self.detector.detect, frame, self.cfg.check.confidence)
+                self.cube_track.detect_ms = 0.9 * self.cube_track.detect_ms + 100 * (time.monotonic() - started)
+            except Exception:
+                log.exception("live cube tracking")
+                await asyncio.sleep(1.0)
+                continue
+            self.cube_track.add(found, frame.shape[1], frame.shape[0])
 
     async def _watch(self) -> None:
         """Background perception: follow faces on the base camera, feed the image recorder.

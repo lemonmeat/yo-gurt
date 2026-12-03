@@ -7,6 +7,7 @@ rest of the code does not care which one is loaded.
 import ast
 import json
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,7 @@ class HailoModel:
     def __init__(self, path: Path):
         from hailo_platform import HEF, FormatType, HailoSchedulingAlgorithm, VDevice
 
+        self._lock = threading.Lock()
         params = VDevice.create_params()
         params.scheduling_algorithm = HailoSchedulingAlgorithm.ROUND_ROBIN  # lets several models share the chip
         params.group_id = "SHARED"   # also what hailo-ollama must be started with to share the chip (README)
@@ -70,6 +72,10 @@ class HailoModel:
             self.device.release()
 
     def run(self, rgb: np.ndarray) -> list:
+        with self._lock:   # Check and the Lab's live cube tracking may both use the detector at once
+            return self._run(rgb)
+
+    def _run(self, rgb: np.ndarray) -> list:
         buffers = {name: np.empty(self.model.output(name).shape, dtype=np.float32) for name in self.outputs}
         bindings = self.configured.create_bindings(output_buffers=buffers)
         bindings.input().set_buffer(np.ascontiguousarray(rgb, dtype=np.uint8))

@@ -21,6 +21,7 @@ STREAM_WIDTH = 800
 WHITE, GREY, BLACK = (255, 255, 255), (175, 163, 156), (0, 0, 0)
 GREEN, BLUE, YELLOW = (94, 197, 34), (246, 130, 59), (11, 158, 245)
 MAGENTA, ORANGE, RED = (239, 70, 217), (22, 115, 249), (68, 68, 239)
+PURPLE = (247, 85, 168)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -94,10 +95,34 @@ def draw_base(frame: np.ndarray, brain) -> np.ndarray:
     return img
 
 
-def draw_wrist(frame: np.ndarray, brain) -> np.ndarray:
+def _cube_track(img, track) -> None:
+    """The Lab's live cube tracking: the newest detection, and the cube's average centre over the last 10
+    frames (red) and the last 100 (purple)."""
+    height, width = img.shape[:2]
+    if track.box is not None:
+        x1, y1, x2, y2 = (int(v * s) for v, s in zip(track.box, (width, height, width, height)))
+        cv2.rectangle(img, (x1, y1), (x2, y2), YELLOW, 2)
+        _label(img, f"yogurt {track.score:.2f}", x1, y1 - 8, YELLOW)
+    for n, colour in ((100, PURPLE), (10, RED)):   # the short average on top
+        if (centre := track.average(n)) is not None:
+            point = (int(centre[0] * width), int(centre[1] * height))
+            cv2.circle(img, point, 9, BLACK, -1)
+            cv2.circle(img, point, 7, colour, -1)
+    seen = sum(p is not None for p in track.frames)
+    _label(img, f"cube tracking {track.fps:.0f} fps ({track.detect_ms:.0f} ms a detection), seen in {seen}/"
+                f"{len(track.frames)} frames", 10, 22, WHITE, 0.45)
+    cv2.circle(img, (16, 40), 6, RED, -1)
+    _label(img, "last 10 frames", 28, 45, RED, 0.45)
+    cv2.circle(img, (150, 40), 6, PURPLE, -1)
+    _label(img, "last 100 frames", 162, 45, PURPLE, 0.45)
+
+
+def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
     img, scale = _shrink(frame)
     height, width = img.shape[:2]
     view = brain.view
+    if track:
+        _cube_track(img, brain.cube_track)
     cv2.line(img, (width // 2, 0), (width // 2, height), GREY, 1)
     for i, (box, score, label) in enumerate(view.get("detections", [])):
         x1, y1, x2, y2 = (int(v * scale) for v in box)

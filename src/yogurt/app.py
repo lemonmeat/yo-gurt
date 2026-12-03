@@ -64,22 +64,34 @@ def make_app(cfg, brain: Brain) -> web.Application:
         name = request.match_info["camera"]
         if name not in ("base", "wrist"):
             raise web.HTTPNotFound()
+        # ?track=1 (wrist only, the Lab's recording view): run the yogurt detector on every wrist frame while
+        # this feed is open, and draw the cube with its 10- and 100-frame moving averages.
+        track = name == "wrist" and request.query.get("track") == "1"
         response = web.StreamResponse(headers={"Content-Type": "multipart/x-mixed-replace; boundary=frame",
                                                "Cache-Control": "no-cache"})
         await response.prepare(request)
 
         def render() -> bytes:
-            camera, draw = (brain.base, overlay.draw_base) if name == "base" else (brain.wrist, overlay.draw_wrist)
+            camera = brain.base if name == "base" else brain.wrist
             frame = camera.read()
-            img = draw(frame, brain) if frame is not None else overlay.no_signal(name, camera.error)
+            if frame is None:
+                img = overlay.no_signal(name, camera.error)
+            elif name == "base":
+                img = overlay.draw_base(frame, brain)
+            else:
+                img = overlay.draw_wrist(frame, brain, track=track)
             return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
 
-        with contextlib.suppress(ConnectionResetError, asyncio.CancelledError):
-            while True:
-                started = time.monotonic()
-                jpeg = await asyncio.to_thread(render)
-                await response.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
-                await asyncio.sleep(max(0.0, 1 / 12 - (time.monotonic() - started)))
+        brain.tracking += track
+        try:
+            with contextlib.suppress(ConnectionResetError, asyncio.CancelledError):
+                while True:
+                    started = time.monotonic()
+                    jpeg = await asyncio.to_thread(render)
+                    await response.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
+                    await asyncio.sleep(max(0.0, 1 / 12 - (time.monotonic() - started)))
+        finally:
+            brain.tracking -= track
         return response
 
     # ---- status -----------------------------------------------------------------------------
@@ -149,6 +161,17 @@ def make_app(cfg, brain: Brain) -> web.Application:
         if brain.arm.connected:
             brain.go("SAFE_STOP", "reconnected - the arm is holding where it is")
         return web.json_response({"ok": brain.arm.connected, "error": brain.arm.fault})
+
+    @routes.get("/api/grasp/policies")
+    async def grasp_policies(request):
+        return web.json_response(await asyncio.to_thread(brain.grasp_policies))
+
+    @routes.post("/api/grasp/policy")
+    async def grasp_policy(request):
+        """Grasp with another ACT checkpoint (or the scripted grasp) from now on: Idle or Safe Stop only."""
+        choice = (await request.json())["id"]
+        await asyncio.to_thread(brain.use_grasp_policy, choice)
+        return web.json_response(await asyncio.to_thread(brain.grasp_policies))
 
     @routes.post("/api/models/reload")
     async def reload_models(request):

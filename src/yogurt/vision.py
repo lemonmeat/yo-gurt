@@ -297,6 +297,46 @@ class YogurtDetector:
         return sorted(detections, key=lambda d: -d.score)
 
 
+class CubeTrack:
+    """Where the cube has been in the last wrist frames: the detector runs on every new frame while someone
+    watches a tracked wrist feed (the Lab's recording view), and this keeps each frame's top detection.
+
+    average(n) is the simple moving average of the cube's centre over the last n frames: frames in which it was
+    not seen are left out, and with no sighting in those n frames there is no average. Centres are fractions of
+    the picture, so they draw on a feed of any size."""
+
+    def __init__(self, keep: int = 100):
+        self.frames: deque = deque(maxlen=keep)   # per frame: (x, y) of the cube's centre, or None
+        self.box: tuple[float, float, float, float] | None = None   # newest detection, fractions of the picture
+        self.score = 0.0
+        self.fps = 0.0
+        self.detect_ms = 0.0   # how long a detection takes, smoothed: if fps is low while this is small, the camera is the limit
+        self._last = 0.0
+
+    def clear(self) -> None:
+        self.frames.clear()
+        self.box, self.score, self.fps, self._last = None, 0.0, 0.0, 0.0
+
+    def add(self, found: list[Detection], width: int, height: int) -> None:
+        now = time.monotonic()
+        if self._last:
+            self.fps = 0.9 * self.fps + 0.1 / max(now - self._last, 1e-3) if self.fps else 1 / max(now - self._last, 1e-3)
+        self._last = now
+        if not found:
+            self.frames.append(None)
+            self.box = None
+            return
+        x1, y1, x2, y2 = found[0].box
+        self.box, self.score = (x1 / width, y1 / height, x2 / width, y2 / height), found[0].score
+        self.frames.append(((x1 + x2) / 2 / width, (y1 + y2) / 2 / height))
+
+    def average(self, n: int) -> tuple[float, float] | None:
+        seen = [p for p in list(self.frames)[-n:] if p is not None]
+        if not seen:
+            return None
+        return sum(p[0] for p in seen) / len(seen), sum(p[1] for p in seen) / len(seen)
+
+
 class Classifier:
     """A two-class image classifier exported by yogurt.train.classifier; prob() is P(second class).
 

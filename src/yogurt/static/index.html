@@ -84,6 +84,8 @@
   .cam img { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; border-radius:0 0 8px 8px; }
 
   /* stand-in controls */
+  select.picker { height:36px; min-width:220px; max-width:100%; border:1px solid var(--g800); background:var(--g950); border-radius:6px; padding:0 8px; color:#fff; }
+  select.picker:focus { outline:2px solid var(--orange); outline-offset:1px; }
   .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:6px 0; }
   input[type=text] { flex:1; min-width:160px; height:36px; padding:0 12px; border-radius:6px; border:1px solid var(--g700);
                      background:var(--g800); color:#fff; }
@@ -180,6 +182,9 @@
   <section class="card pad c4">
     <div class="ctitle">Models and hardware</div>
     <table class="kv" id="health"></table>
+    <div class="ctitle mt">Grasp model <span class="sub">Idle or Safe Stop</span></div>
+    <div class="row"><select class="picker" id="policy" aria-label="Grasp model" title="Which ACT checkpoint (or the scripted grasp) Grasp uses"></select>
+      <span class="muted" id="policy-note" style="font-size:12px"></span></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i s"><use href="#i-redo"/></svg>Reconnect hardware</button>
       <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button></div>
   </section>
@@ -241,7 +246,24 @@ document.querySelectorAll("[data-signal]").forEach(b => b.onclick = () =>
 $("send").onclick = () => { const v = $("command").value.trim(); if (v) post("/api/signal", {name:"command", value:v}).catch(() => {}); };
 $("command").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
 $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toast(j.error); }).catch(() => {});
-$("reload").onclick = () => post("/api/models/reload").catch(() => {});
+$("reload").onclick = () => post("/api/models/reload").then(loadPolicies).catch(() => {});
+
+// ---- grasp model picker ----
+function showPolicies(p) {
+  const sel = $("policy");
+  sel.innerHTML = p.policies.map(o => `<option value="${esc(o.id)}">${esc(o.name)}${o.id === "scripted" ? "" : " (" + esc(o.cameras.join(" + ")) + ")"}</option>`).join("");
+  sel.value = p.current;
+  $("policy-note").textContent = p.switching ? "loading…" : "";
+}
+async function loadPolicies() { try { showPolicies(await get("/api/grasp/policies")); } catch (e) {} }
+$("policy").onchange = async () => {
+  const sel = $("policy"), choice = sel.value;
+  sel.disabled = true; $("policy-note").textContent = "loading…";
+  try { showPolicies(await post("/api/grasp/policy", {id: choice})); }
+  catch (e) { loadPolicies(); }
+  finally { sel.disabled = !["IDLE", "SAFE_STOP"].includes(S.state); $("policy-note").textContent = ""; }
+};
+loadPolicies();
 $("release").onclick = () => post("/api/arm/torque", {on:false}).catch(() => {});
 $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 
@@ -260,6 +282,7 @@ function render() {
   $("safe").classList.toggle("on", st === "SAFE_STOP");
   $("kill").classList.toggle("on", st === "KILLED");
   document.querySelectorAll("[data-in]").forEach(b => b.disabled = !b.dataset.in.split(" ").includes(st));
+  if ($("policy-note").textContent !== "loading…") $("policy").disabled = !["IDLE", "SAFE_STOP"].includes(st);
 
   const r = S.request;
   setHTML($("request"), kv([["Heard", r.heard ? "“" + esc(r.heard) + "”" : "—"],
