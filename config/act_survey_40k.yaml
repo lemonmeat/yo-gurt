@@ -1,0 +1,9 @@
+# The two-camera ACT grasp policy at 40k steps (Adroit job 3501864): the 80k checkpoint panned 12-15 deg away
+# from the cube on every attempt (runs/2026-12-03_act_survey), so try the earlier, less fitted one.
+#   uv run yogurt pi --config config/act_survey_40k.yaml
+
+grasp:
+  mode: act
+
+models:
+  act_grasp: models/act_survey/040000/pretrained_model/
