@@ -154,6 +154,15 @@ class Brain:
             return GraspPolicy(folder, self.cfg, detect=self._cube_box if self.detector is not None else None)
 
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
+        # The AI HAT+ 2 takes one connection at a time. Loading the new detector while the old one still holds the
+        # chip broke both ("VDevice is released while the CIM is in use"): every Check then failed into Safe Stop
+        # until a restart. So give the chip back first.
+        if (old := getattr(self, "detector", None)) is not None and getattr(old.model, "hailo", False):
+            self.detector = None
+            try:
+                old.model.close()
+            except Exception:
+                log.exception("releasing the AI HAT+ 2 before reloading the yogurt detector")
         self.detector = attempt("yogurt_detector", lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
         self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
         self.grab_model = attempt("handoff_grab", lambda f: vision.Classifier(infer.load(f)))

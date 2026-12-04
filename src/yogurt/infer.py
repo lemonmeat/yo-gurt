@@ -64,18 +64,22 @@ class HailoModel:
             raise
 
     def close(self) -> None:
-        """Give the chip back, so a failed load does not keep it from hailo-ollama or a later reload."""
-        if self._context is not None:
-            self._context.__exit__(None, None, None)
-            self._context = None
-        if hasattr(self.device, "release"):
-            self.device.release()
+        """Give the chip back, so a failed load does not keep it from hailo-ollama or a later reload. Waits for a
+        run in progress (the Lab's live cube tracking runs in its own thread)."""
+        with self._lock:
+            if self._context is not None:
+                self._context.__exit__(None, None, None)
+                self._context = None
+            if hasattr(self.device, "release"):
+                self.device.release()
 
     def run(self, rgb: np.ndarray) -> list:
         with self._lock:   # Check and the Lab's live cube tracking may both use the detector at once
             return self._run(rgb)
 
     def _run(self, rgb: np.ndarray) -> list:
+        if self._context is None:
+            raise RuntimeError("this model has given the AI HAT+ 2 back (closed): reload the models")
         buffers = {name: np.empty(self.model.output(name).shape, dtype=np.float32) for name in self.outputs}
         bindings = self.configured.create_bindings(output_buffers=buffers)
         bindings.input().set_buffer(np.ascontiguousarray(rgb, dtype=np.uint8))
