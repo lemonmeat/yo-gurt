@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -115,6 +116,57 @@ def test_a_face_keeps_its_number_while_the_camera_turns_away_and_back(monkeypatc
     assert look(30, ann, bo, cy, wait=1) == [(2, 10), (3, 40)]  # a newcomer gets a new number
     assert look(0, (9, -10), wait=60) == [(3, -10)]  # in Ann's old spot, but it is Cy: still #3
     assert look(0, (7, 15), wait=60) == [(1, 15)]    # Ann, back somewhere else: #1 again
+
+
+class TickingCamera:
+    """A wrist camera delivering a new (blank) frame 30 times a second."""
+    error = None
+
+    def open(self): ...
+    def close(self): ...
+
+    @property
+    def stamp(self):
+        return int(time.monotonic() * 30) / 30
+
+    def read(self, max_age_s=1.0):
+        return np.zeros((360, 640, 3), np.uint8)
+
+
+@pytest.mark.parametrize("cup_pan", [3.0, -60.0])
+def test_check_sweeps_from_where_it_starts_and_looks_at_each_frame_once(monkeypatch, cup_pan):
+    """Check looks from the moment the survey pose is reached: a cup right there is found without turning away;
+    one on the far side is found after the near end, on the way to the other end. No frame is looked at twice."""
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.cfg.check.update(pan_min_deg=-90, pan_max_deg=90, sweep_speed_dps=60)
+        brain.wrist, looked, pans = TickingCamera(), [], []
+
+        class Detector:  # sees the cup centred in the picture while the arm points within 5 degrees of it
+            def detect(self, frame, min_score):
+                looked.append(brain.wrist.stamp)
+                pan = brain.arm.pos["shoulder_pan"]
+                return [vision.Detection((300, 150, 340, 210), 0.9, "yogurt")] if abs(pan - cup_pan) < 5 else []
+
+        brain.detector = Detector()
+        runner = asyncio.ensure_future(brain.run())
+        brain.go("IDLE")
+        await reach(brain, "IDLE")
+        brain.signal("command", "give me the yogurt")
+        await reach(brain, "CHECK")
+        while brain.state == "CHECK":
+            pans.append(brain.arm.pos["shoulder_pan"])
+            await asyncio.sleep(0.02)
+        assert brain.state == "GRASP", brain.events[0]
+        assert abs(brain.request.yogurt_pan - cup_pan) < 5
+        if cup_pan == 3.0:
+            assert min(pans) > -10            # found where it started: no turn to the start of the range first
+        else:
+            assert max(pans) > 85             # it starts near 0, a hair nearer +90: that end first, then back across
+        assert len(looked) == len(set(looked)), "a frame was looked at twice"
+        runner.cancel()
+
+    asyncio.run(scenario())
 
 
 def test_full_request_then_safe_stop_and_kill(monkeypatch):

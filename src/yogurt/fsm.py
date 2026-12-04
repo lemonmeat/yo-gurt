@@ -97,6 +97,7 @@ class Brain:
         self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
         self._held_rule_fired = False
         self._cooling = False
+        self._detected_stamp = 0.0   # the wrist frame _detect last looked at: each frame is looked at once
         self.load_models()
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
 
@@ -563,11 +564,20 @@ class Brain:
         return found[0].box if found else None
 
     async def _detect(self) -> list[vision.Detection]:
-        """Yogurt cups in the newest wrist frame, best first."""
-        frame = self.wrist.read()
-        if frame is None or self.detector is None:
+        """Yogurt cups in the next wrist frame not looked at yet, best first. Waiting for a new frame (up to 0.2 s)
+        instead of taking whatever is newest means every camera frame is looked at once, as fast as the camera
+        delivers them (30 a second) when the detector keeps up, as on the AI HAT+ 2; and consecutive detections
+        are separate pictures, not the same one looked at again."""
+        if self.detector is None or self.wrist.read() is None:
             await asyncio.sleep(0.05)
             return []
+        waited = time.monotonic()
+        while self.wrist.stamp == self._detected_stamp and time.monotonic() - waited < 0.2:
+            await asyncio.sleep(0.002)
+        stamp, frame = self.wrist.stamp, self.wrist.read()
+        if frame is None:
+            return []
+        self._detected_stamp = stamp
         found = await asyncio.to_thread(self.detector.detect, frame, self.cfg.check.confidence)
         self.view["detections"] = [(d.box, d.score, d.label) for d in found]
         self.view["height"], self.view["width"] = frame.shape[:2]
@@ -620,23 +630,34 @@ class Brain:
             while not self.take("found"):
                 await asyncio.sleep(0.1)
         else:
-            # Look where the cup was last time first (a retry), then sweep the whole range left to right.
+            # Look where the cup was last time first (a retry). Then sweep, looking from where the survey pose
+            # left the arm: first to the nearer end of the range, then all the way to the other end.
             found = False
             if request.yogurt_pan is not None:
                 self.detail = "Looking where the cup was a moment ago."
                 await self.arm.goto({"shoulder_pan": request.yogurt_pan})
                 found = any([await self._detect(), await self._detect(), await self._detect()])
             if not found:
-                self.detail = "Turning to the start of the sweep."
-                await self.arm.goto({"shoulder_pan": pan_min})
-                self.arm.set_target({"shoulder_pan": pan_max}, cfg.sweep_speed_dps)
-                hits, end = 0, self.arm.clamp({"shoulder_pan": pan_max})["shoulder_pan"]
-                while hits < cfg.confirm_frames and not (by_hand := self.take("found")):
-                    if self.arm.cmd["shoulder_pan"] >= end:
-                        return self._give_up("swept the whole table and saw no yogurt")
-                    hits = hits + 1 if await self._detect() else 0
-                    self.detail = (f"Sweeping for a yogurt cup: pan {self.arm.pos['shoulder_pan']:+.0f}° "
-                                   f"of {pan_min:+.0f}..{pan_max:+.0f}°.")
+                start = self.arm.pos["shoulder_pan"]
+                low, high = (self.arm.clamp({"shoulder_pan": p})["shoulder_pan"] for p in (pan_min, pan_max))
+                legs = (low, high) if abs(start - low) <= abs(start - high) else (high, low)
+                hits, looks, began, by_hand = 0, 0, time.monotonic(), False
+                for leg, end in enumerate(legs, 1):
+                    self.arm.set_target({"shoulder_pan": end}, cfg.sweep_speed_dps)
+                    while hits < cfg.confirm_frames and not (by_hand := self.take("found")):
+                        if abs(self.arm.cmd["shoulder_pan"] - end) < 0.5:
+                            break   # this end reached: turn round (or, after the second end, give up)
+                        hits = hits + 1 if await self._detect() else 0
+                        looks += 1
+                        rate = looks / max(time.monotonic() - began, 1e-3)
+                        self.detail = (f"Sweeping for a yogurt cup ({'first' if leg == 1 else 'second'} pass, towards "
+                                       f"{end:+.0f}°): pan {self.arm.pos['shoulder_pan']:+.0f}° of {pan_min:+.0f}.."
+                                       f"{pan_max:+.0f}°, {rate:.0f} looks/s.")
+                    if hits >= cfg.confirm_frames or by_hand:
+                        break
+                else:
+                    rate = looks / max(time.monotonic() - began, 1e-3)
+                    return self._give_up(f"swept the whole table and saw no yogurt ({looks} looks, {rate:.0f}/s)")
                 self.arm.hold()
                 if by_hand:
                     self.say("operator says the cup is centred")
