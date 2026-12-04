@@ -1012,10 +1012,20 @@ class Brain:
             held = p >= cfg.threshold
         gripper = self.arm.pos["gripper"]
         if self.autopilot.enabled or self.request.autopilot:
-            # Lifted to the Verify pose, the gripper itself tells: stopped part-closed (5-17 %) = something is between
-            # the jaws; closed (~1 %) = nothing. P(held) misjudges the cube too often (0.39 on a held cube): logged only.
-            held = 5.0 <= gripper <= 17.0
-        if self.recorder is not None:
+            # Two judges; verify.autopilot_judge picks which one decides, and each attempt records both.
+            # gripper: lifted to the Verify pose, the gripper itself tells: stopped part-closed (5-17 %) = something is
+            # between the jaws; closed (~1 %) = nothing. model: P(held) from grasp_verify on the gripper box.
+            gripper_says, model_says = 5.0 <= gripper <= 17.0, held
+            judge = "model" if cfg.get("autopilot_judge", "gripper") == "model" and self.verifier is not None \
+                else "gripper"
+            held = model_says if judge == "model" else gripper_says
+            if gripper_says != model_says:
+                self.say(f"verify judges disagree: P(held) = {p:.2f} says {'held' if model_says else 'empty'}, "
+                         f"gripper at {gripper:.0f}% says {'held' if gripper_says else 'empty'} - {judge} decides")
+            if self.recorder is not None:
+                self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1), judge=judge,
+                                   model_says=bool(model_says), gripper_says=bool(gripper_says))
+        elif self.recorder is not None:
             self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1))
         if held:
             self.say(f"yogurt is in the gripper (P(held) = {p:.2f})")

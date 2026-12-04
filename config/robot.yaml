@@ -117,6 +117,8 @@ gripper_box:
 verify:
   threshold: 0.5          # P(held) needed
   window_s: 1.0           # averaged over this long
+  autopilot_judge: model  # what decides held/empty under the autopilot: model (grasp_verify's P(held) on the gripper
+                          # box) or gripper (where the gripper stopped: 5-17 % shut = held). Both are recorded.
 
 handoff:
   timeout_s: 15           # nobody takes it -> put it back
