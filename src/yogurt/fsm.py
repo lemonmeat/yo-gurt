@@ -41,6 +41,8 @@ def policy_name(folder: str) -> str:
 STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP",
           "KILLED"]
 SESSION_STATES = ("CHECK", "GRASP", "SAFE_STOP")  # a recording session survives only these
+# States that use faces, in which the wrist camera looks for them too (Check, Grasp, Verify: it watches the cup).
+WRIST_FACE_STATES = ("IDLE", "LISTEN", "PARSE", "HANDOFF")
 YOGURT_LABELS = ["yogurt", "cup", "bowl"]  # "yogurt" from our fine-tuned detector, the others from COCO
 
 
@@ -73,6 +75,8 @@ class Brain:
     def __init__(self, cfg, arm: Arm, mic: audio.Mic, wrist, base):
         self.cfg, self.arm, self.mic, self.wrist, self.base = cfg, arm, mic, wrist, base
         self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg, cfg.base_camera.forget_s, cfg.base_camera.same_face)
+        self.wrist_faces = vision.PixelFaceTracker(cfg.base_camera.same_face)   # by pixel, in WRIST_FACE_STATES
+        self.base_face_perf = vision.Perf()   # the base camera's face tracking, timed alongside the wrist's
         self.asr = audio.Transcriber(cfg)
         self.session = lab.Session(cfg)
         self.capture = ImageCapture()
@@ -338,6 +342,7 @@ class Brain:
     async def run(self) -> None:
         watcher = asyncio.ensure_future(self._watch())
         tracker = asyncio.ensure_future(self._track_cube())
+        wrist_faces = asyncio.ensure_future(self._watch_wrist_faces())
         try:
             while True:
                 following, why = self.state, ""
@@ -370,6 +375,7 @@ class Brain:
         finally:
             watcher.cancel()
             tracker.cancel()
+            wrist_faces.cancel()
             if self._task is not None:
                 self._task.cancel()
 
@@ -409,7 +415,9 @@ class Brain:
             if self.state != "GRASP" and self.base.stamp != seen_base and (frame := self.base.read()) is not None:
                 seen_base = self.base.stamp
                 taken = seen_base - self.cfg.base_camera.latency_s
+                started = time.monotonic()
                 await asyncio.to_thread(self.faces.update, frame, lambda bearing, at=taken: self.to_pan(bearing, at))
+                self.base_face_perf.add((time.monotonic() - started) * 1000)
             if self.wrist.stamp != seen_wrist and (frame := self.wrist.read()) is not None:
                 seen_wrist = self.wrist.stamp
                 self.capture.offer(frame)
@@ -418,6 +426,32 @@ class Brain:
                 self._forced, self._why = "KILLED", self.arm.fault or "arm disconnected"
                 if self._task is not None:
                     self._task.cancel()
+
+    async def _watch_wrist_faces(self) -> None:
+        """Faces on the wrist camera, kept by pixel (vision.PixelFaceTracker), on every new wrist frame in the
+        states that use faces. For now they are only shown (wrist video, /api/status) and timed, with a summary
+        in the log every 10 s: nothing acts on them yet."""
+        seen, logged = 0.0, time.monotonic()
+        while True:
+            await asyncio.sleep(0.005)
+            if self.state not in WRIST_FACE_STATES:
+                await asyncio.sleep(0.1)
+                continue
+            if self.wrist.stamp == seen or (frame := self.wrist.read()) is None:
+                continue
+            seen = self.wrist.stamp
+            try:
+                await asyncio.to_thread(self.wrist_faces.update, frame, self.faces.known())
+            except Exception:
+                log.exception("wrist face tracking")
+                await asyncio.sleep(1.0)
+                continue
+            if time.monotonic() - logged >= 10:
+                logged = time.monotonic()
+                w, b = self.wrist_faces, self.base_face_perf
+                log.info("face speed in %s: wrist %.1f frames/s (YuNet %.0f ms, SFace %.0f ms per face, %d faces), "
+                         "base %.1f frames/s (%.0f ms per frame)", self.state, w.detect.per_s, w.detect.ms,
+                         w.look.ms, len(w.visible()), b.per_s, b.ms)
 
     def pose(self, name: str, pan: float | None = None, gripper: bool = True) -> dict[str, float]:
         pose = dict(self.cfg.poses[name])

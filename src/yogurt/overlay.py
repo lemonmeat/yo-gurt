@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from . import vision
+from .fsm import WRIST_FACE_STATES
 
 STREAM_WIDTH = 800
 # The web pages' palette (Tailwind colours), in OpenCV's BGR order.
@@ -137,6 +138,18 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 2)
         cv2.drawMarker(img, (x, y), GREEN, cv2.MARKER_CROSS, 16, 2)
         _label(img, "the cube goes here, then the gripper closes", x - half, y - half - 8, GREEN, 0.45)
+    if brain.state in WRIST_FACE_STATES:   # faces on the wrist camera (by pixel), named after the base camera's
+        target = brain.request.target.id if brain.request.target is not None else None
+        for face in brain.wrist_faces.visible():
+            x, y, w, h = (int(v * scale) for v in face.box)
+            colour = YELLOW if face.base_id is not None and face.base_id == target else MAGENTA
+            name = f"= #{face.base_id}" if face.base_id is not None else "unknown"
+            cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
+            _label(img, f"wrist face {face.id} {name} ({face.alike:.2f}){' TARGET' if colour == YELLOW else ''}",
+                   x, y - 8, colour)
+        d, lk = brain.wrist_faces.detect, brain.wrist_faces.look
+        _label(img, f"faces: {d.per_s:.0f}/s, YuNet {d.ms:.0f} ms, SFace {lk.ms:.0f} ms", 8, height - 36, MAGENTA,
+               0.45)
     if brain.state in ("VERIFY", "HANDOFF", "SAFE_STOP"):  # the square the verify and hand-off models look at
         x1, y1, x2, y2 = vision.gripper_box_pixels(width, height, brain.cfg.gripper_box)
         cv2.rectangle(img, (x1, y1), (x2, y2), WHITE, 2)

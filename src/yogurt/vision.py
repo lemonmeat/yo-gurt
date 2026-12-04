@@ -218,6 +218,103 @@ class FaceTracker:
             face.history.popleft()
 
 
+class Perf:
+    """How long something takes (ms, smoothed) and how often it runs (per second, over its last 30 runs)."""
+
+    def __init__(self):
+        self.ms, self.count, self.times = 0.0, 0, deque(maxlen=30)
+
+    def add(self, ms: float) -> None:
+        self.ms = ms if not self.count else 0.9 * self.ms + 0.1 * ms
+        self.count += 1
+        self.times.append(time.monotonic())
+
+    @property
+    def per_s(self) -> float:
+        t = self.times
+        if len(t) < 2 or time.monotonic() - t[-1] > 1.0:   # stopped: not running in this state
+            return 0.0
+        return (len(t) - 1) / max(t[-1] - t[0], 1e-6)
+
+    def status(self) -> dict:
+        return {"ms": round(self.ms, 1), "per_s": round(self.per_s, 1), "runs": self.count}
+
+
+@dataclass
+class PixelFace:
+    """A face on the wrist camera, kept in that camera's pixels: where it is in the picture, not a direction."""
+    id: int
+    box: tuple[int, int, int, int]   # x, y, w, h in wrist-frame pixels
+    seen: float                      # time.monotonic() of the last sighting
+    base_id: int | None = None       # the base-camera face it looks like (the same person), if any is alike enough
+    alike: float = 0.0               # SFace cosine to the most alike base-camera face
+    look: np.ndarray | None = None   # SFace embedding (memory only, like FaceTracker's)
+    looked: float = 0.0
+
+
+class PixelFaceTracker:
+    """YuNet faces on the wrist camera, kept by pixel position. A face within about a face width of one seen in the
+    last FOLLOW_S is the same face; any other is new; a face out of sight for FOLLOW_S is forgotten (the camera
+    moves with the arm, so an old pixel position means nothing). Each face is named after the base-camera face it
+    looks like (SFace, refreshed every LOOK_EVERY_S). It times itself (detect, look) to judge its cost on the Pi."""
+
+    def __init__(self, same_face: float = 0.36):
+        self.same_face = same_face
+        self.detector = cv2.FaceDetectorYN.create(str(YUNET), "", (DETECT_WIDTH, DETECT_WIDTH), 0.7, 0.3, 20)
+        self.recognizer = cv2.FaceRecognizerSF.create(str(SFACE), "")
+        self.faces: dict[int, PixelFace] = {}
+        self.lock = threading.Lock()
+        self._next_id = 1
+        self.detect, self.look = Perf(), Perf()   # YuNet per frame, SFace per face looked at
+
+    def update(self, frame: np.ndarray, known: list[Face]) -> None:
+        """known: the base camera's remembered faces, to name the wrist faces after."""
+        started = time.monotonic()
+        height, width = frame.shape[:2]
+        scale = DETECT_WIDTH / width
+        small = cv2.resize(frame, (DETECT_WIDTH, round(height * scale)), interpolation=cv2.INTER_AREA)
+        self.detector.setInputSize((small.shape[1], small.shape[0]))
+        _, found = self.detector.detect(small)
+        self.detect.add((time.monotonic() - started) * 1000)
+        rows = [np.concatenate([row[:14] / scale, row[14:]]).astype(np.float32)
+                for row in (found if found is not None else [])]
+        with self.lock:
+            now = time.monotonic()
+            pairs = []
+            for i, row in enumerate(rows):
+                x, y, w, h = row[:4].tolist()
+                for old in self.faces.values():
+                    gap = math.dist((x + w / 2, y + h / 2), _centre(old.box))
+                    if now - old.seen <= FOLLOW_S and gap < max(w, old.box[2]):
+                        pairs.append((gap, i, old.id))
+            matched = _pair(pairs, {})
+            for i, row in enumerate(rows):
+                box = tuple(int(v) for v in row[:4])
+                if i in matched:
+                    face = self.faces[matched[i]]
+                    face.box, face.seen = box, now
+                else:
+                    face = self.faces[self._next_id] = PixelFace(self._next_id, box, now)
+                    self._next_id += 1
+                if face.look is None or now - face.looked >= LOOK_EVERY_S:
+                    t = time.monotonic()
+                    look = _unit(self.recognizer.feature(self.recognizer.alignCrop(frame, row))[0])
+                    self.look.add((time.monotonic() - t) * 1000)
+                    face.look = look if face.look is None else _unit(0.8 * face.look + 0.2 * look)
+                    face.looked = now
+                    best = max(((float(face.look @ k.look), k.id) for k in known if k.look is not None),
+                               default=(0.0, None))
+                    face.alike, face.base_id = best[0], (best[1] if best[0] >= self.same_face else None)
+            for face in list(self.faces.values()):
+                if now - face.seen > FOLLOW_S:
+                    del self.faces[face.id]
+
+    def visible(self, max_age_s: float = 0.5) -> list[PixelFace]:
+        now = time.monotonic()
+        with self.lock:
+            return [f for f in self.faces.values() if now - f.seen <= max_age_s]
+
+
 def _pair(pairs: list[tuple], matched: dict[int, int]) -> dict[int, int]:
     """Greedy matching: (score, sighting, face id) best (lowest) score first, each side used once."""
     for _, i, face_id in sorted(pairs):

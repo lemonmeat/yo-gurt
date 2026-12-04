@@ -141,6 +141,12 @@ def make_app(cfg, brain: Brain) -> web.Application:
             "capture": capture_status(),
             "check": {"pan_min": cfg.check.pan_min_deg, "pan_max": cfg.check.pan_max_deg},
             "autopilot": brain.autopilot.status(),
+            # Faces on the wrist camera, by pixel (no embeddings: those never leave the robot), and what face
+            # tracking costs on each camera.
+            "wrist_faces": [{"id": f.id, "box": list(f.box), "base_id": f.base_id, "alike": round(f.alike, 2)}
+                            for f in brain.wrist_faces.visible()],
+            "face_speed": {"wrist_detect": brain.wrist_faces.detect.status(),
+                           "wrist_look": brain.wrist_faces.look.status(), "base": brain.base_face_perf.status()},
         })
 
     # ---- state machine ----------------------------------------------------------------------
