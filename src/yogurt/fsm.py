@@ -25,8 +25,9 @@ import numpy as np
 
 from . import audio, config, dart, infer, kinematics, lab, vision
 from .arm import BODY, Arm, ArmError
+from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
-from .grasp import Look, Start, progress, servo_step
+from .grasp import HeldRule, Look, Start, progress, servo_step
 from .parse import Command, parse_command
 
 log = logging.getLogger("yogurt.fsm")
@@ -37,7 +38,8 @@ def policy_name(folder: str) -> str:
     name = str(folder).strip("/").removeprefix("models/")
     return name.removesuffix("/pretrained_model") or name
 
-STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "SAFE_STOP", "KILLED"]
+STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP",
+          "KILLED"]
 SESSION_STATES = ("CHECK", "GRASP", "SAFE_STOP")  # a recording session survives only these
 YOGURT_LABELS = ["yogurt", "cup", "bowl"]  # "yogurt" from our fine-tuned detector, the others from COCO
 
@@ -63,6 +65,7 @@ class Request:
     yogurt_pan: float | None = None             # where the cup was found
     grasp_pose: dict | None = None              # arm pose when the gripper closed: where to put it back
     attempts: int = 0                           # grasp attempts so far
+    autopilot: bool = False                     # started by the autopilot: ends in Idle once the autopilot stops
     centre_failures: int = 0
 
 
@@ -89,6 +92,11 @@ class Brain:
         self.cube_track = vision.CubeTrack(100)   # the Lab's live cube tracking (_track_cube)
         self.tracking = 0                         # how many tracked wrist feeds are open
         self.switching_policy = False
+        self.autopilot = Autopilot()               # unattended grasp-and-place cycles (autopilot.py)
+        self._recoveries = 0   # RECOVERs since the last successful attempt (the autopilot stops after 3)
+        self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
+        self._held_rule_fired = False
+        self._cooling = False
         self.load_models()
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
 
@@ -143,7 +151,7 @@ class Brain:
 
         def grasp_policy(folder):
             from .grasp import GraspPolicy
-            return GraspPolicy(folder, self.cfg)
+            return GraspPolicy(folder, self.cfg, detect=self._cube_box if self.detector is not None else None)
 
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
         self.detector = attempt("yogurt_detector", lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
@@ -206,7 +214,8 @@ class Brain:
                 from .grasp import GraspPolicy
                 self.policy = None
                 try:
-                    self.policy = GraspPolicy(config.path(choice), self.cfg)
+                    self.policy = GraspPolicy(config.path(choice), self.cfg,
+                                              detect=self._cube_box if self.detector is not None else None)
                     self.models["act_grasp"] = f"ready: {policy_name(choice)}"
                 except Exception as e:
                     log.exception("loading grasp policy %s", choice)
@@ -330,6 +339,12 @@ class Brain:
                             raise  # the program is shutting down
                     except ArmError as e:
                         following, why = ("SAFE_STOP" if self.arm.connected else "KILLED"), f"arm problem: {e}"
+                        # Unattended, a move that fell a few degrees short (the stretched-out arm sagging, the cube
+                        # pressed on the table) is worth one careful recovery rather than a stop for the night.
+                        if (self.autopilot.enabled and self.arm.connected and self.arm.torque
+                                and "did not reach its target" in str(e) and self._recoveries < 3):
+                            self._recoveries += 1
+                            following = "RECOVER"
                     except Exception as e:
                         log.exception("state %s failed", self.state)
                         following, why = "SAFE_STOP", f"{type(e).__name__}: {e}"
@@ -431,6 +446,10 @@ class Brain:
         entered, hits = time.monotonic(), 0
         while True:
             now = time.monotonic()
+            if self.autopilot.enabled and now - entered > 1.5 and self._autopilot_ready():
+                self.say(f"autopilot: attempt {self.autopilot.done + 1} of {self.autopilot.attempts}")
+                self.request.autopilot = True
+                return "CHECK"
             typed = self.take("command")
             if self.take("wake") or typed:
                 self.request.wake_at, self.request.heard = now, typed
@@ -438,6 +457,8 @@ class Brain:
                 return "LISTEN"
             if self.wake is None:
                 self.detail = "Wake-word model not trained yet: press Wake (or type a command) to stand in for it."
+            elif self.autopilot.enabled:
+                pass   # _autopilot_ready keeps the detail
             elif self.mic.error:
                 self.detail = f"Microphone unavailable ({self.mic.error}): press Wake or type a command."
             elif now - entered > audio.WAKE_WINDOW_S:  # never judge audio from before Idle began
@@ -525,6 +546,12 @@ class Brain:
                  f"{self._person_name(request.target)}{note}")
         return "CHECK"
 
+    def _cube_box(self, bgr: np.ndarray):
+        """The detector's best yogurt box in this picture (x1, y1, x2, y2 pixels), or None: what a grasp policy that
+        takes the detector inputs is fed. Runs in the policy's thread."""
+        found = self.detector.detect(bgr, self.cfg.check.confidence)
+        return found[0].box if found else None
+
     async def _detect(self) -> list[vision.Detection]:
         """Yogurt cups in the newest wrist frame, best first."""
         frame = self.wrist.read()
@@ -542,12 +569,39 @@ class Brain:
             self.say(f"{why} - recording paused: put the cup within reach, then press Resume")
             return "SAFE_STOP"
         self.say(why)
+        if self.autopilot.enabled:
+            self.autopilot.pause(f"stuck: {why}")
+            self.say(f"autopilot paused - {self.autopilot.paused}")
         return "IDLE"
+
+    async def _lift_clear(self, clear_m: float = 0.12) -> None:
+        """If the jaws are down near the table, lift them straight up first. Going from there straight to a pose
+        nearer the base (survey, home) sweeps the open jaws back across the table and drags the cube along."""
+        reach, height, pitch = kinematics.plane(self.arm.pos)
+        if height >= clear_m:
+            return
+        for tilt in (0, -10, 10, -20, 20):
+            pose = kinematics.solve(self.arm.pos, reach, clear_m, pitch + tilt)
+            if pose is not None and all(self.arm.limits[j][0] <= v <= self.arm.limits[j][1] for j, v in pose.items()):
+                self.detail = "Lifting the jaws clear of the table first."
+                try:
+                    await self.arm.goto(pose)
+                except ArmError as e:   # stretched out, the shoulder sags a few degrees short: up is up enough
+                    if "did not reach its target" not in str(e):
+                        raise
+                    self.say(f"lifting clear fell a little short ({e}) - going on")
+                return
 
     async def _check(self) -> str:
         cfg, request = self.cfg.check, self.request
+        if request.autopilot and not self.autopilot.enabled:   # a retry after the autopilot paused or was stopped
+            self.say(f"autopilot stopped ({self.autopilot.paused or 'by the operator'}) - going home")
+            return "IDLE"
+        pan_min, pan_max = ((self.autopilot.pan_min, self.autopilot.pan_max) if self.autopilot.enabled
+                            else (cfg.pan_min_deg, cfg.pan_max_deg))
         if self.session.open:
             self.session.set_phase("positioning")
+        await self._lift_clear()
         self.detail = "Raising the wrist camera to look over the table."
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
         if self.detector is None:
@@ -564,15 +618,15 @@ class Brain:
                 found = any([await self._detect(), await self._detect(), await self._detect()])
             if not found:
                 self.detail = "Turning to the start of the sweep."
-                await self.arm.goto({"shoulder_pan": cfg.pan_min_deg})
-                self.arm.set_target({"shoulder_pan": cfg.pan_max_deg}, cfg.sweep_speed_dps)
-                hits, end = 0, self.arm.clamp({"shoulder_pan": cfg.pan_max_deg})["shoulder_pan"]
+                await self.arm.goto({"shoulder_pan": pan_min})
+                self.arm.set_target({"shoulder_pan": pan_max}, cfg.sweep_speed_dps)
+                hits, end = 0, self.arm.clamp({"shoulder_pan": pan_max})["shoulder_pan"]
                 while hits < cfg.confirm_frames and not (by_hand := self.take("found")):
                     if self.arm.cmd["shoulder_pan"] >= end:
                         return self._give_up("swept the whole table and saw no yogurt")
                     hits = hits + 1 if await self._detect() else 0
                     self.detail = (f"Sweeping for a yogurt cup: pan {self.arm.pos['shoulder_pan']:+.0f}° "
-                                   f"of {cfg.pan_min_deg:+.0f}..{cfg.pan_max_deg:+.0f}°.")
+                                   f"of {pan_min:+.0f}..{pan_max:+.0f}°.")
                 self.arm.hold()
                 if by_hand:
                     self.say("operator says the cup is centred")
@@ -619,6 +673,90 @@ class Brain:
         self._gripper_closed = closed
 
     async def _grasp(self) -> str:
+        """Grasp; under the autopilot also record the attempt (autopilot.AttemptRecorder) and ease the grip after."""
+        ap, cfg = self.autopilot, self.cfg.grasp
+        if not ap.enabled or self.session.open or (cfg.mode != "scripted" and self.policy is None):
+            return await self._grasp_inner()
+        name = "scripted" if cfg.mode == "scripted" else policy_name(self.cfg.models.act_grasp)
+        self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
+        self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
+        self._held_rule_fired = False
+        if (first := self.wrist.read()) is not None:
+            rec.survey(first)
+        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode == "scripted" else None
+        try:
+            following = await self._grasp_inner()
+        except BaseException as e:
+            rec.finish(success=None, interrupted=f"{type(e).__name__}: {e}")
+            self.recorder = None
+            raise
+        finally:
+            if sampler is not None:
+                sampler.cancel()
+            rec.close()
+        # Do not keep squeezing at full force while carrying the cube: the gripper servo overheats.
+        self.arm.set_target({"gripper": max(self.arm.pos["gripper"] - 4.0, 0.0)})
+        if following != "VERIFY":
+            self._attempt_done(False, ended_in=following)
+        return following
+
+    async def _record_steps(self, rec: AttemptRecorder) -> None:
+        """The scripted grasp has no control steps of its own: sample it at grasp.fps."""
+        period = 1.0 / self.cfg.grasp.fps
+        while True:
+            if (frame := self.wrist.read()) is not None:
+                rec.add(frame, dict(self.arm.pos), dict(self.arm.target))
+            await asyncio.sleep(period)
+
+    def _autopilot_ready(self) -> bool:
+        """Whether the autopilot may start its next attempt now; pauses it (or waits) when it must not."""
+        ap = self.autopilot
+        if ap.done >= ap.attempts:
+            ap.pause(f"finished {ap.done} attempts ({ap.successes} succeeded)")
+            self.say(f"autopilot paused - {ap.paused}")
+            return False
+        if free_mb(config.path("data")) < ap.min_free_mb:
+            ap.pause(f"disk nearly full ({free_mb(config.path('data')):.0f} MB free)")
+            self.say(f"autopilot paused - {ap.paused}")
+            return False
+        temps = {j: h.get("temp_c", 0) for j, h in self.arm.health.items()}
+        hottest = max(temps, key=temps.get, default=None)
+        if hottest is not None and temps[hottest] >= ap.max_temp_c:
+            if not self._cooling:
+                self.say(f"autopilot: {hottest} is at {temps[hottest]}°C - resting until every servo is below {ap.cool_c}°C")
+            self._cooling = True
+        if self._cooling and hottest is not None and temps[hottest] > ap.cool_c:
+            self.detail = f"Autopilot resting: {hottest} at {temps[hottest]}°C, goes on below {ap.cool_c}°C."
+            return False
+        self._cooling = False
+        return True
+
+    def _attempt_done(self, success: bool, **info) -> None:
+        """The autopilot's attempt is over: save it with its outcome and count it."""
+        ap, rec = self.autopilot, self.recorder
+        self.recorder = None
+        ap.done += 1
+        ap.successes += bool(success)
+        ap.fails_in_row = 0 if success else ap.fails_in_row + 1
+        if success:
+            self._recoveries = 0
+        entry = {"time": time.strftime("%H:%M:%S"), "policy": rec.meta["policy"] if rec else "?",
+                 "success": bool(success), "held_rule": self._held_rule_fired, **info}
+        if rec is not None:
+            rec.finish(success=bool(success), held_rule=self._held_rule_fired, **info)
+            entry["seconds"] = rec.meta.get("seconds")
+            entry["dir"] = rec.dir.name
+        ap.history = (ap.history + [entry])[-200:]
+        self.say(f"autopilot attempt {ap.done}/{ap.attempts} ({entry['policy']}): "
+                 f"{'success' if success else 'failed'} - {ap.successes} succeeded so far")
+        if ap.enabled and ap.done >= ap.attempts:
+            ap.pause(f"finished {ap.done} attempts ({ap.successes} succeeded)")
+            self.say(f"autopilot paused - {ap.paused}")
+        elif ap.enabled and ap.fails_in_row >= ap.max_fails_in_row:
+            ap.pause(f"{ap.fails_in_row} failed grasps in a row")
+            self.say(f"autopilot paused - {ap.paused}")
+
+    async def _grasp_inner(self) -> str:
         cfg = self.cfg.grasp
         self._gripper_closed = False
         self.request.attempts += 1
@@ -639,15 +777,24 @@ class Brain:
         if survey is None:
             raise RuntimeError("no wrist camera picture at the start of the grasp")
         self.policy.reset(survey)
+        held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
         period, started = 1.0 / cfg.fps, time.monotonic()
         while (elapsed := time.monotonic() - started) < cfg.duration_s and not self.take("grasped"):
             tick = time.monotonic()
             frame = self.wrist.read()
             if frame is None:
                 raise RuntimeError("wrist camera stopped during the grasp")
-            action = await asyncio.to_thread(self.policy.act, frame, dict(self.arm.pos))
+            joints = dict(self.arm.pos)
+            action = await asyncio.to_thread(self.policy.act, frame, joints)
             self.arm.set_target(action, self.cfg.arm.max_speed_dps)
+            if self.recorder is not None:
+                self.recorder.add(frame, joints, self.arm.target)
             self._watch_gripper(action["gripper"])
+            if held.add(self.arm.pos["gripper"], action["gripper"]):
+                self._held_rule_fired = True
+                self.say(f"the gripper has the cube (stopped at {self.arm.pos['gripper']:.0f}% while still "
+                         f"closing): grasp done after {elapsed:.1f} s")
+                break
             self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
                            f"{elapsed:.0f}/{cfg.duration_s} s, chunk {self.policy.replans} runs "
                            f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
@@ -719,10 +866,14 @@ class Brain:
             return "CHECK"
         reach, height, pitch = kinematics.plane(self.arm.pos)
         down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
-        pushed = kinematics.solve(self.arm.pos, reach + s.final_push_m * np.cos(down),
-                                  max(s.min_height_m, height - s.final_push_m * np.sin(down)), pitch)
+        # ... and at least down to the height demonstrations close at (5-7 cm): at a shallow angle the cube can sit
+        # in the picture where it sits between the jaws while the jaws are still well above it.
+        close_h = getattr(s, "close_height_m", 0.062)
+        push = max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
+        pushed = kinematics.solve(self.arm.pos, reach + push * np.cos(down),
+                                  max(s.min_height_m, height - push * np.sin(down)), pitch)
         if pushed is not None:
-            self.detail = f"Pushing the open jaws {s.final_push_m * 100:.1f} cm further, around the cube."
+            self.detail = f"Pushing the open jaws {push * 100:.1f} cm further, around the cube."
             await self._step_to(pushed, s.speed_dps / 2)
         self.detail = "Closing the gripper on the cube."
         await self.arm.goto({"gripper": s.squeeze_pct})
@@ -855,9 +1006,17 @@ class Brain:
                 await asyncio.sleep(0.05)
             p = sum(scores) / len(scores) if scores else 0.0
             held = p >= cfg.threshold
+        gripper = self.arm.pos["gripper"]
+        if self.autopilot.enabled or self.request.autopilot:
+            # Lifted to the Verify pose, the gripper itself tells: stopped part-closed (5-17 %) = something is between
+            # the jaws; closed (~1 %) = nothing. P(held) misjudges the cube too often (0.39 on a held cube): logged only.
+            held = 5.0 <= gripper <= 17.0
+        if self.recorder is not None:
+            self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1))
         if held:
             self.say(f"yogurt is in the gripper (P(held) = {p:.2f})")
-            return "HANDOFF"
+            return "PLACE" if self.autopilot.enabled or self.request.autopilot else "HANDOFF"
+
         self.say(f"grasp failed (P(held) = {p:.2f}, need {cfg.threshold:.2f}) - looking for the cup again")
         return "CHECK"
 
@@ -924,11 +1083,37 @@ class Brain:
         await self.arm.goto(self.pose("survey", pan=pan, gripper=False))
         await self.arm.goto({j: request.grasp_pose[j] for j in BODY})
         await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self._lift_clear()
         await self.arm.goto(self.pose("survey", pan=pan))
         self.say("yogurt is back where it was")
         return "RETURN"
 
+    async def _place(self) -> str:
+        """The operator's Place button: put the cube in the gripper down somewhere on the table, then go home.
+        Somewhere = the arm pose at the grasp of a random demonstration (config/place_poses.json, from
+        yogurt-train's make_grasp_dataset.py takes): a spot the arm reaches at table height."""
+        poses = json.loads(config.path("config/place_poses.json").read_text())
+        pose = dict(random.choice(poses))
+        pose["wrist_roll"] = place_roll(pose["wrist_roll"], self.autopilot.roll_jitter_deg, self.arm.limits["wrist_roll"])
+        self.request.grasp_pose = pose
+        self.say(f"placing the cube at pan {self.request.grasp_pose['shoulder_pan']:.0f}° "
+                 f"(one of {len(poses)} demonstrated grasp poses)")
+        return await self._put_back()
+
+    async def _recover(self) -> str:
+        """Autopilot only, after a move fell short: count the attempt in progress as failed, open the gripper (let
+        go of whatever it pressed on), lift straight up, look over the table again and carry on from Idle."""
+        if self.recorder is not None:
+            self._attempt_done(False, ended_in="RECOVER")
+        self.say(f"recovering from a move that fell short ({self._recoveries} of 3 allowed in a row)")
+        self.detail = "Recovering: opening the gripper and lifting clear."
+        await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self._lift_clear()
+        await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
+        return "IDLE"
+
     async def _return(self) -> str:
+        await self._lift_clear()
         self.detail = "Returning home."
         await self.arm.goto(self.pose("idle"))
         return "IDLE"

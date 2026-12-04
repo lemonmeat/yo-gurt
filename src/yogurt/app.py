@@ -140,6 +140,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
             "machine": cfg.machine, "session": brain.session_status(),
             "capture": capture_status(),
             "check": {"pan_min": cfg.check.pan_min_deg, "pan_max": cfg.check.pan_max_deg},
+            "autopilot": brain.autopilot.status(),
         })
 
     # ---- state machine ----------------------------------------------------------------------
@@ -148,6 +149,24 @@ def make_app(cfg, brain: Brain) -> web.Application:
     async def set_state(request):
         brain.go((await request.json())["state"])
         return web.json_response({"ok": True})
+
+    @routes.post("/api/autopilot")
+    async def autopilot(request):
+        """Start, change or stop the autopilot (autopilot.py). Body: any of enabled, attempts, reset (zero the
+        counts), max_fails_in_row, pan_min, pan_max, roll_jitter_deg, max_temp_c, cool_c, min_free_mb."""
+        body, ap = await request.json(), brain.autopilot
+        if body.get("reset"):
+            ap.done = ap.successes = ap.fails_in_row = 0
+        for key in ("attempts", "max_fails_in_row", "pan_min", "pan_max", "roll_jitter_deg", "max_temp_c",
+                    "cool_c", "min_free_mb"):
+            if key in body:
+                setattr(ap, key, type(getattr(ap, key))(body[key]))
+        if "enabled" in body:
+            ap.enabled = bool(body["enabled"])
+            if ap.enabled:
+                ap.paused, ap.fails_in_row = "", 0
+            brain.say(f"autopilot {'started' if ap.enabled else 'stopped'} by the operator")
+        return web.json_response(ap.status())
 
     @routes.post("/api/signal")
     async def signal(request):
@@ -437,6 +456,23 @@ def make_app(cfg, brain: Brain) -> web.Application:
         not_recording(name)
         return web.json_response(await asyncio.to_thread(lab.joints, name, int(request.match_info["index"])))
 
+    # The yogurt detector over a recorded episode, for the player's cube overlay (lab.CubeScans).
+    cube_scans = lab.CubeScans(lambda frame: brain.detector.detect(frame, cfg.check.confidence)
+                               if brain.detector is not None else [])
+
+    @routes.get("/api/lab/datasets/{name}/episodes/{index:\\d+}/cube")
+    async def lab_cube(request):
+        """Where the cube is in each frame of an episode: [x1, y1, x2, y2, score] as fractions of the picture,
+        or null. Starts the scan if needed and returns the boxes found so far, from frame ?since= on."""
+        name = request.match_info["name"]
+        not_recording(name)
+        if brain.detector is None:
+            raise RuntimeError("no yogurt detector is loaded")
+        since = max(0, int(request.query.get("since", 0)))
+        scan = await asyncio.to_thread(cube_scans.get, name, int(request.match_info["index"]),
+                                       request.query.get("camera", "wrist"))
+        return web.json_response({**scan, "since": since, "boxes": scan["boxes"][since:]})
+
     @routes.get("/api/lab/datasets/{name}/videos/{camera}/{chunk:\\d+}/{file:\\d+}")
     async def lab_video(request):
         m = request.match_info
@@ -610,7 +646,8 @@ def main() -> None:
     for url in addresses(cfg.web.host, cfg.web.port):
         print(f"    {url}")
     print()
-    web.run_app(make_app(cfg, brain), host=cfg.web.host, port=cfg.web.port, print=None)
+    # shutdown_timeout: open live-video streams never finish by themselves; do not wait the default 60 s for them
+    web.run_app(make_app(cfg, brain), host=cfg.web.host, port=cfg.web.port, print=None, shutdown_timeout=3)
 
 
 if __name__ == "__main__":

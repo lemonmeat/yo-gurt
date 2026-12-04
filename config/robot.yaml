@@ -20,11 +20,11 @@ base_camera:
   yaw_deg: 0              # how far the camera looks from where the arm points: its axis is at shoulder_pan + yaw_deg
   pan_sign: 1             # +1: something on the right of the base picture needs a larger pan angle
   latency_s: 0.1          # a frame reaches the program about this long after it was taken
-  same_face: 0.36         # a face that comes back into view is the same person if it looks this alike (SFace cosine) ...
+  same_face: 0.20         # a face that comes back into view is the same person if it looks this alike (SFace cosine) ...
   forget_s: 300           # ... to one seen in the last this many seconds (faces are kept in memory only)
 
 mic:
-  spacing_m: 0.06         # distance between the two microphone holes on the base camera
+  spacing_m: 0.02         # distance between the two microphone holes on the base camera
   flip: false             # true if a voice on the left shows up on the right of the overlay
   speech_rms: 0.012       # loudness (0..1) above which a 30 ms slice counts as speech
 
@@ -53,12 +53,12 @@ check:
 grasp:
   task: Grab the yogurt cup.   # task string stored with the demonstrations
   fps: 30
-  duration_s: 30          # how long the ACT policy runs before Verify (each re-plan pauses ~3-4 s on the Pi CPU)
+  duration_s: 25          # how long the ACT policy runs before Verify (each re-plan pauses ~3-4 s on the Pi CPU)
   closed_below: 35        # gripper % under which the hand counts as closed around the cup
   # ACT steps run from each predicted chunk before it looks again (each <= its chunk_size). A list
   # shrinks with each re-plan: long moves while the cup is far, shorter ones (more looks) near it;
   # the last value repeats. A single number keeps one step count throughout.
-  n_action_steps: [100, 60, 30, 15]
+  n_action_steps: [100, 60, 50, 30]
   image_width: 640        # Lab demos record the wrist frame at this size (a trained policy uses its own)
   image_height: 360
   mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model
@@ -105,7 +105,7 @@ dart:
     gripper: 0.0          # gripper noise drops cups; leave it alone
 
 verify:
-  threshold: 0.6          # P(held) needed
+  threshold: 0.5          # P(held) needed
   window_s: 1.0           # averaged over this long
 
 handoff:

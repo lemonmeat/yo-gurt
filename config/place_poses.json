@@ -1,0 +1,98 @@
+[
+{
+"shoulder_pan": -20.0,
+"shoulder_lift": 5.3,
+"elbow_flex": 3.0,
+"wrist_flex": 71.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -20.0,
+"shoulder_lift": 15.8,
+"elbow_flex": -11.3,
+"wrist_flex": 75.4,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -20.0,
+"shoulder_lift": 28.2,
+"elbow_flex": -29.8,
+"wrist_flex": 81.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -16.0,
+"shoulder_lift": 5.3,
+"elbow_flex": 3.0,
+"wrist_flex": 71.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -16.0,
+"shoulder_lift": 15.8,
+"elbow_flex": -11.3,
+"wrist_flex": 75.4,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -16.0,
+"shoulder_lift": 28.2,
+"elbow_flex": -29.8,
+"wrist_flex": 81.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -12.0,
+"shoulder_lift": 5.3,
+"elbow_flex": 3.0,
+"wrist_flex": 71.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -12.0,
+"shoulder_lift": 15.8,
+"elbow_flex": -11.3,
+"wrist_flex": 75.4,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -12.0,
+"shoulder_lift": 28.2,
+"elbow_flex": -29.8,
+"wrist_flex": 81.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -8.0,
+"shoulder_lift": 5.3,
+"elbow_flex": 3.0,
+"wrist_flex": 71.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -8.0,
+"shoulder_lift": 15.8,
+"elbow_flex": -11.3,
+"wrist_flex": 75.4,
+"wrist_roll": -93.0,
+"gripper": 11.3
+},
+{
+"shoulder_pan": -8.0,
+"shoulder_lift": 28.2,
+"elbow_flex": -29.8,
+"wrist_flex": 81.7,
+"wrist_roll": -93.0,
+"gripper": 11.3
+}
+]

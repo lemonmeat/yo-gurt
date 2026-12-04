@@ -1,0 +1,8 @@
+# v2 grasp policies (Adroit jobs 3504526 base, 3504527 det: see dec3-thursday-notes.md). Pick others in the UI.
+#   uv run yogurt pi --config config/act_v2.yaml
+
+grasp:
+  mode: act
+
+models:
+  act_grasp: models/act_v2_det/020000/pretrained_model/

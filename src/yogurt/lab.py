@@ -644,6 +644,92 @@ def video_file(name: str, camera: str, chunk: int, file: int) -> Path:
     return video
 
 
+def episode_frames(name: str, index: int, camera: str):
+    """Yield one episode's video frames (BGR, as the cameras give them), in order. Several episodes share a
+    video file: this seeks to the episode's own window and yields exactly its length in frames."""
+    import av
+
+    path = dataset_dir(name)
+    info = _info(path)
+    episode = next((r for r in _episodes(path, info) if r["index"] == index), None)
+    if episode is None or camera not in episode["videos"]:
+        raise LookupError(f"{name} has no {camera} video for episode {index}")
+    v = episode["videos"][camera]
+    video = video_file(name, camera, v["chunk"], v["file"])
+    half = 0.5 / info["fps"]
+    with av.open(str(video)) as container:
+        stream = container.streams.video[0]
+        container.seek(int(v["from"] / stream.time_base), stream=stream, backward=True)
+        sent = 0
+        for frame in container.decode(stream):
+            if frame.time is None or frame.time < v["from"] - half:
+                continue
+            yield frame.to_ndarray(format="bgr24")
+            sent += 1
+            if sent == episode["length"]:
+                return
+
+
+class CubeScans:
+    """The yogurt detector run over every frame of recorded episodes, for the Lab's player: it draws the cube
+    and its moving averages on the video. A scan runs in its own thread and its boxes are handed out as they
+    come (the player polls), so the overlay fills in while the video plays; finished scans are kept (a few
+    numbers a frame) until the dataset changes. A scan nobody has asked about for a while stops."""
+
+    IDLE_S = 30.0
+
+    def __init__(self, detect):
+        self.detect = detect   # frame -> detections, best first (the robot's yogurt detector)
+        self.scans: dict[tuple, dict] = {}
+        self.lock = threading.Lock()
+
+    def get(self, name: str, index: int, camera: str) -> dict:
+        path = dataset_dir(name)
+        version = (path / "meta" / "info.json").stat().st_mtime_ns
+        key = (name, version, index, camera)
+        with self.lock:
+            scan = self.scans.get(key)
+            if scan is None:
+                episode = next((r for r in _episodes(path, _info(path)) if r["index"] == index), None)
+                if episode is None:
+                    raise LookupError(f"{name} has no episode {index}")
+                scan = {"boxes": [], "total": episode["length"], "error": None, "stopped": True,
+                        "asked": time.monotonic()}
+                self.scans[key] = scan
+                for old in [k for k in self.scans if k[0] == name and k[1] != version]:
+                    del self.scans[old]   # the dataset was rewritten: its old scans no longer match
+            if scan["stopped"] and scan["error"] is None and len(scan["boxes"]) < scan["total"]:
+                scan["stopped"] = False   # new, or left idle part-way: carry on from where it got to
+                threading.Thread(target=self._run, args=(key, scan), name=f"cube-scan-{name}-{index}",
+                                 daemon=True).start()
+            scan["asked"] = time.monotonic()
+            return {"total": scan["total"], "done": len(scan["boxes"]), "boxes": list(scan["boxes"]),
+                    "error": scan["error"]}
+
+    def _run(self, key: tuple, scan: dict) -> None:
+        name, _, index, camera = key
+        try:
+            for i, frame in enumerate(episode_frames(name, index, camera)):
+                if i < len(scan["boxes"]):
+                    continue   # resuming: these frames were done before (decoding them again is cheap)
+                if time.monotonic() - scan["asked"] > self.IDLE_S:
+                    return   # the player moved on: get() starts it again if asked
+                found = self.detect(frame)
+                if found:
+                    height, width = frame.shape[:2]
+                    x1, y1, x2, y2 = found[0].box
+                    scan["boxes"].append([round(x1 / width, 4), round(y1 / height, 4), round(x2 / width, 4),
+                                          round(y2 / height, 4), round(found[0].score, 3)])
+                else:
+                    scan["boxes"].append(None)
+            scan["total"] = len(scan["boxes"])   # a video a frame short of its index: finish anyway
+        except Exception as e:
+            log.exception("finding the cube in %s episode %d", name, index)
+            scan["error"] = str(e)
+        finally:
+            scan["stopped"] = True
+
+
 def _chosen(name: str, indices, total: int) -> list[int]:
     if not isinstance(indices, list) or not indices \
             or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):

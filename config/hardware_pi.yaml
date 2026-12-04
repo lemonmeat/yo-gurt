@@ -47,7 +47,7 @@ models:
   yogurt_detector: models/yogurt_detector.hef   # `detector hailo` on an x86 Linux box makes it
   grasp_verify: models/grasp_verify.onnx
   handoff_grab: models/handoff_grab.onnx
-  act_grasp: models/act_grasp
+  act_grasp: models/act_grasp/040000/pretrained_model/
   act_device: cpu
 
 asr:

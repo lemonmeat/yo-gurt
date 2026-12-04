@@ -10,6 +10,7 @@ scripted  servo_step(): no learned model. Look at the wrist camera, make one sma
 The arm's own safety limits apply to whatever either of them sends.
 """
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,60 @@ from . import kinematics
 from .arm import JOINTS
 
 SURVEY = "observation.images.survey"   # a two-camera policy's second camera: the attempt's first wrist frame
+CUBE = "observation.environment_state"  # a policy's detector inputs (CubeInputs), if it takes them
+
+# The cube is held (HeldRule) once the gripper has opened, then stopped HELD_LO..HELD_HI % shut (a closed empty
+# gripper reads ~1 %, the cube stops it at ~11 %), steady within HELD_FLAT for HELD_FRAMES control steps, while still
+# commanded at least HELD_PUSH further closed. yogurt-train's make_grasp_dataset.py cuts demonstrations there.
+OPEN_PCT, HELD_LO, HELD_HI, HELD_FLAT, HELD_PUSH, HELD_FRAMES = 19.0, 5.0, 17.0, 2.0, 2.0, 10
+
+
+# ---- shared with yogurt-train/make_grasp_dataset.py: keep these two identical --------------------------------
+class HeldRule:
+    """Feed it the gripper's measured and commanded position every control step; held() is True once the cube
+    is gripped: the gripper opened, then stopped HELD_LO..HELD_HI % shut, steady, while still commanded closed."""
+
+    def __init__(self):
+        self.opened = False
+        self.recent: deque = deque(maxlen=HELD_FRAMES)
+
+    def add(self, measured: float, commanded: float) -> bool:
+        self.opened = self.opened or measured > OPEN_PCT
+        self.recent.append((measured, commanded))
+        if not self.opened or len(self.recent) < HELD_FRAMES:
+            return False
+        m = np.array([r[0] for r in self.recent])
+        c = np.array([r[1] for r in self.recent])
+        return bool(m.min() >= HELD_LO and m.max() <= HELD_HI and np.ptp(m) <= HELD_FLAT
+                    and (m - c).min() >= HELD_PUSH)
+
+
+class CubeInputs:
+    """The detector inputs for the policy, one call per control step from the start of Grasp, in pixels of the
+    policy's 640x360 wrist picture: [x1, y1, x2, y2, found, cx10, cy10, ok10, cx100, cy100, ok100]. The box is the
+    top detection (zeros if none); cxN, cyN the mean centre over the last N steps it was found in (the Lab's red
+    and purple dots), okN 1 if it was found at all in those N steps (else the mean is zeros)."""
+
+    SIZE = 11
+
+    def __init__(self):
+        self.centres: deque = deque(maxlen=100)
+
+    def add(self, box) -> np.ndarray:
+        out = np.zeros(self.SIZE, np.float32)
+        if box is None:
+            self.centres.append(None)
+        else:
+            x1, y1, x2, y2 = (float(v) for v in box[:4])
+            out[:5] = x1, y1, x2, y2, 1.0
+            self.centres.append(((x1 + x2) / 2, (y1 + y2) / 2))
+        recent = list(self.centres)
+        for k, n in enumerate((10, 100)):
+            seen = [c for c in recent[-n:] if c is not None]
+            if seen:
+                out[5 + 3 * k:8 + 3 * k] = np.mean([c[0] for c in seen]), np.mean([c[1] for c in seen]), 1.0
+        return out
+# -------------------------------------------------------------------------------------------------------------
 
 
 @dataclass
@@ -112,7 +167,9 @@ def wrist_image(frame: np.ndarray, width: int, height: int) -> np.ndarray:
 
 
 class GraspPolicy:
-    def __init__(self, folder: Path, cfg):
+    def __init__(self, folder: Path, cfg, detect=None):
+        """detect(bgr) -> the cube's box (x1, y1, x2, y2) in that picture, or None: needed by a policy that takes
+        the detector inputs (CUBE)."""
         import torch
         from lerobot.policies.act.modeling_act import ACTPolicy
         from lerobot.policies.factory import make_pre_post_processors
@@ -131,6 +188,10 @@ class GraspPolicy:
             raise ValueError(f"grasp.n_action_steps is {steps}: each value must be between 1 and the policy's "
                              f"chunk_size {chunk}")
         self.survey_camera = None   # set below; reset() here only clears the action queue
+        self.uses_cube = CUBE in self.policy.config.input_features
+        if self.uses_cube and detect is None:
+            raise ValueError("this grasp policy takes the yogurt detector's output: the detector is not loaded")
+        self.detect = detect
         self.reset()
         self.policy.to(self.device).eval()
         self.preprocess, self.postprocess = make_pre_post_processors(
@@ -159,6 +220,8 @@ class GraspPolicy:
         self.policy.reset()
         self.replans = 0      # chunks predicted so far in this attempt
         self.steps = self.schedule[0]   # steps run from the current chunk
+        self.cube = CubeInputs()        # detector history starts with the attempt, as in the demonstrations
+        self.last_frame, self.box = None, None
         if self.survey_camera:
             if survey is None:
                 raise ValueError("this grasp policy also takes the survey picture: pass reset() the first frame")
@@ -173,12 +236,20 @@ class GraspPolicy:
             self.policy.config.n_action_steps = self.steps
             self.replans += 1
 
+        picture = wrist_image(frame, self.image_width, self.image_height)
         observation = {
-            self.camera: wrist_image(frame, self.image_width, self.image_height),
+            self.camera: picture,
             "observation.state": np.array([joints[j] for j in JOINTS], dtype=np.float32),
         }
         if self.survey_camera:
             observation[self.survey_camera] = self.survey
+        if self.uses_cube:
+            # On the policy's own picture, so boxes are in its pixels. A step with no new camera frame (the camera
+            # can run slower than the control loop) reuses the last detection; every step adds one row.
+            if frame is not self.last_frame:
+                self.last_frame = frame
+                self.box = self.detect(cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
+            observation[CUBE] = self.cube.add(self.box)
         action = predict_action(observation, self.policy, self.device, self.preprocess, self.postprocess,
                                 use_amp=False, task=self.cfg.grasp.task, robot_type="so101_follower")
         values = np.asarray(action.detach().cpu(), dtype=np.float64).reshape(-1)

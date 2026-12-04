@@ -106,6 +106,7 @@
   .vhead b { font-size:15px; }
   .stage { position:relative; background:#000; display:flex; justify-content:center; }
   .stage video { display:block; width:100%; max-height:52vh; background:#000; }
+  .stage canvas.cube { position:absolute; pointer-events:none; }
   .stage .tag { position:absolute; left:10px; top:8px; font-size:11px; color:var(--g300); background:rgba(0,0,0,.6); padding:2px 8px; border-radius:4px; }
   .stage .verr { position:absolute; inset:0; display:none; align-items:center; justify-content:center; padding:24px; text-align:center; color:var(--red4); }
   .controls { display:flex; align-items:center; gap:6px; padding:10px 16px; flex-wrap:wrap; }
@@ -356,12 +357,13 @@
         <div class="vhead">
           <b id="v-title">Episode</b><span class="dim tnum" id="v-meta"></span>
           <span class="muted" id="v-task" style="font-size:12px"></span>
+          <span class="muted tnum" id="v-cubestat" style="font-size:12px" title="The yogurt detector, run on every frame of this episode"></span>
           <div class="grow"></div>
           <button class="btn sm" id="v-prev" title="Previous episode (↑)"><svg class="i s"><use href="#i-left"/></svg>Prev</button>
           <button class="btn sm" id="v-next" title="Next episode (↓)">Next<svg class="i s"><use href="#i-right"/></svg></button>
           <button class="btn sm danger" id="v-del"><svg class="i s"><use href="#i-trash"/></svg>Delete episode</button>
         </div>
-        <div class="stage"><video id="vid" muted playsinline preload="auto"></video><span class="tag" id="v-cam">wrist</span>
+        <div class="stage"><video id="vid" muted playsinline preload="auto"></video><canvas class="cube" id="v-cube"></canvas><span class="tag" id="v-cam">wrist</span>
           <div class="verr" id="v-err">This browser cannot play the dataset's video (LeRobot stores it as AV1).
             Use Chrome, or Safari on an M3 Mac or newer.</div></div>
         <div class="controls">
@@ -899,9 +901,9 @@ function renderRecording(ses) {
   $("r-rerec").disabled = ses.phase !== "recording" || pressed === ses.phase_id;
 }
 
-function feed(on) {  // the wrist stream only runs while it is on screen; track=1: live cube tracking on it
+function feed(on) {  // the wrist stream only runs while it is on screen
   const img = $("r-feed");
-  if (on && !img.getAttribute("src")) img.src = location.origin + "/video/wrist?track=1";
+  if (on && !img.getAttribute("src")) img.src = location.origin + "/video/wrist";
   if (!on && img.getAttribute("src")) img.removeAttribute("src");
 }
 
@@ -1294,6 +1296,7 @@ function selectEpisode(i, force = false) {
   else seekFrame(0);
   showFrame(0);
   loadJoints(D.name, i);
+  if (cam) loadCube(D.name, i, cam); else { CUBE = null; drawCube(); }
 }
 vid.addEventListener("error", () => { if (vid.error && vid.getAttribute("src")) $("v-err").style.display = "flex"; });
 
@@ -1309,7 +1312,75 @@ function showFrame(f) {
   $("c-scrub").value = f;
   $("c-frame").textContent = win ? `frame ${f} / ${win.length - 1} · ${(f / win.fps).toFixed(2)} s` : "";
   drawJoints();
+  drawCube();
 }
+
+// cube overlay: the yogurt detector run on every frame of the episode (on the robot, on the AI HAT+ 2), drawn on
+// the video: the frame's box, and the cube's centre averaged over the last 10 frames (red) and 100 (purple)
+let CUBE = null;   // {name, index, boxes: [[x1,y1,x2,y2,score] | null per frame], total, error}
+async function loadCube(name, i, cam) {
+  const mine = CUBE = {name, index:i, boxes:[], total:0, error:null};
+  drawCube();
+  while (CUBE === mine) {
+    try {
+      const j = await get(`/api/lab/datasets/${enc(name)}/episodes/${i}/cube?camera=${enc(cam)}&since=${mine.boxes.length}`);
+      if (CUBE !== mine) return;
+      if (j.since === mine.boxes.length) mine.boxes.push(...j.boxes);
+      mine.total = j.total;
+    } catch (e) { if (CUBE === mine) mine.error = e.message; }
+    drawCube();
+    if (mine.error || (mine.total && mine.boxes.length >= mine.total)) return;
+    await new Promise(r => setTimeout(r, 400));
+  }
+}
+function cubeAverage(f, n) {   // mean centre of the cube over frames f-n+1 .. f, leaving out frames it was not seen in
+  let x = 0, y = 0, k = 0;
+  for (let i = Math.max(0, f - n + 1); i <= Math.min(f, CUBE.boxes.length - 1); i++) {
+    const b = CUBE.boxes[i];
+    if (b) { x += (b[0] + b[2]) / 2; y += (b[1] + b[3]) / 2; k++; }
+  }
+  return k ? [x / k, y / k] : null;
+}
+function drawCube() {
+  const cv = $("v-cube"), stat = $("v-cubestat");
+  if (!CUBE) { stat.textContent = ""; cv.width = 0; return; }
+  const done = CUBE.boxes.length, seen = CUBE.boxes.filter(Boolean).length;
+  stat.textContent = CUBE.error ? `· cube: ${CUBE.error}`
+    : CUBE.total && done >= CUBE.total ? `· cube seen in ${seen}/${done} frames`
+    : `· finding the cube… ${done}/${CUBE.total || "?"} frames`;
+  // the canvas lies exactly over the video element; the picture inside it may be letterboxed
+  const w = vid.clientWidth, h = vid.clientHeight, dpr = window.devicePixelRatio || 1;
+  Object.assign(cv.style, {left: vid.offsetLeft + "px", top: vid.offsetTop + "px", width: w + "px", height: h + "px"});
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!vid.videoWidth || !w) return;
+  const s = Math.min(w / vid.videoWidth, h / vid.videoHeight), cw = vid.videoWidth * s, ch = vid.videoHeight * s;
+  const ox = (w - cw) / 2, oy = (h - ch) / 2, X = v => ox + v * cw, Y = v => oy + v * ch;
+  const f = frame, box = CUBE.boxes[f];
+  g.font = "12px ui-sans-serif, system-ui, sans-serif"; g.textBaseline = "middle";
+  if (box) {
+    g.strokeStyle = "#f59e0b"; g.lineWidth = 2;
+    g.strokeRect(X(box[0]), Y(box[1]), X(box[2]) - X(box[0]), Y(box[3]) - Y(box[1]));
+    const label = `yogurt ${box[4].toFixed(2)}`, tw = g.measureText(label).width;
+    g.fillStyle = "rgba(0,0,0,.7)"; g.fillRect(X(box[0]), Y(box[1]) - 18, tw + 8, 16);
+    g.fillStyle = "#f59e0b"; g.fillText(label, X(box[0]) + 4, Y(box[1]) - 10);
+  }
+  const dot = (p, colour) => { if (!p) return;
+    g.beginPath(); g.arc(X(p[0]), Y(p[1]), 7, 0, 7); g.fillStyle = colour; g.fill();
+    g.lineWidth = 2; g.strokeStyle = "#000"; g.stroke(); };
+  if (f < done) { dot(cubeAverage(f, 100), "#a855f7"); dot(cubeAverage(f, 10), "#ef4444"); }   // short average on top
+  // legend, bottom left of the picture
+  const legend = [["#ef4444", "last 10 frames"], ["#a855f7", "last 100 frames"]];
+  let lx = ox + 10; const ly = oy + ch - 14;
+  g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(ox + 4, ly - 10, 232, 20);
+  for (const [colour, text] of legend) {
+    g.beginPath(); g.arc(lx + 5, ly, 5, 0, 7); g.fillStyle = colour; g.fill();
+    g.fillStyle = "#e5e7eb"; g.fillText(text, lx + 14, ly); lx += 22 + g.measureText(text).width;
+  }
+}
+window.addEventListener("resize", drawCube);
+vid.addEventListener("loadedmetadata", drawCube);
 function pauseVideo() { playing = false; vid.pause(); $("c-play").innerHTML = '<svg class="i s"><use href="#i-play"/></svg>'; }
 function playVideo() {
   if (!win) return;
@@ -1559,7 +1630,7 @@ $("dd-go").onclick = async () => {
   try {
     await post(`/api/lab/datasets/${enc(name)}/delete`, {confirm:$("dd-confirm").value});
     toast(`Deleted ${name}`);
-    D = null; cur = null; pauseVideo(); vid.removeAttribute("src"); delete vid.dataset.url;
+    D = null; cur = null; CUBE = null; drawCube(); pauseVideo(); vid.removeAttribute("src"); delete vid.dataset.url;
     delete d.dataset.busy; closeDialog("dlg-deldata");
     await loadDatasets();
   } catch (e) { toast("Dataset not deleted", e.message, true); }

@@ -53,4 +53,4 @@ media/
 .env
 
 # HailoRT writes its log into the folder it runs from
-hailort.log
+hailort*.log
