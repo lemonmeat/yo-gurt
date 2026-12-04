@@ -169,7 +169,7 @@ def test_web_interface_requires_the_password(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_handoff_model_sees_the_same_square_of_the_wrist_picture_in_training_and_on_the_robot(tmp_path):
+def test_wrist_classifiers_see_the_same_gripper_box_in_training_and_on_the_robot(tmp_path):
     import random
 
     import cv2
@@ -177,23 +177,23 @@ def test_handoff_model_sees_the_same_square_of_the_wrist_picture_in_training_and
     from yogurt import vision
     from yogurt.train import classifier
 
-    crop = {"x": 0.5, "y": 0.7, "size": 0.6}
-    assert vision.crop_box(1280, 720, crop) == (424, 288, 856, 720)        # pushed up to stay in the picture
-    assert vision.crop_box(640, 360, crop) == (212, 144, 428, 360)         # fractions: any resolution
-    assert vision.crop_box(1280, 720, {"x": 0.0, "y": 0.0, "size": 2}) == (0, 0, 720, 720)
+    box = {"x": 0.5, "y": 0.7, "size": 0.6}
+    assert vision.gripper_box_pixels(1280, 720, box) == (424, 288, 856, 720)        # pushed up to stay in the picture
+    assert vision.gripper_box_pixels(640, 360, box) == (212, 144, 428, 360)         # fractions: any resolution
+    assert vision.gripper_box_pixels(1280, 720, {"x": 0.0, "y": 0.0, "size": 2}) == (0, 0, 720, 720)
 
     picture = np.zeros((720, 1280, 3), np.uint8)
     picture[288:720, 424:856] = 255                                        # only the square is white
     file = tmp_path / "00000.jpg"
     cv2.imwrite(str(file), picture)
-    trained = classifier.load_image(file, False, random.Random(0), crop)
+    trained = classifier.load_image(file, False, random.Random(0), box)
     assert trained.shape == (3, classifier.SIZE, classifier.SIZE) and trained.min() > 0.9
 
     seen = []
 
     class Model:
         width = height = classifier.SIZE
-        meta = {"classes": ["not_grabbed", "grabbed"], "crop": crop}
+        meta = {"classes": ["not_grabbed", "grabbed"], "gripper_box": box}
 
         def run(self, rgb):
             seen.append(rgb)

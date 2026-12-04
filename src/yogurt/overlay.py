@@ -3,8 +3,8 @@
 Base camera:  every face with its role (REQUESTER / OTHER / TARGET) and mouth movement, the direction
               the microphones hear the voice from, and where the arm is pointing.
 Wrist camera: yogurt detections, how far the cup is from the centre line, and the live answers of the
-              grasp-verification and hand-off models; in Handoff and Safe Stop, the square of the
-              picture the hand-off model looks at (handoff.wrist_crop).
+              grasp-verification and hand-off models; in Verify, Handoff and Safe Stop, the gripper
+              box, the square of the picture both of those models look at (gripper_box).
 
 The state and its 'why' sentence are not drawn here: the pages show them as text next to the feeds,
 where they stay sharp (OpenCV's font blurs once the JPEG is scaled in the browser).
@@ -106,10 +106,10 @@ def draw_wrist(frame: np.ndarray, brain) -> np.ndarray:
         if i == 0 and brain.state == "CHECK":
             centre = ((x1 + x2) // 2, (y1 + y2) // 2)
             cv2.arrowedLine(img, centre, (width // 2, centre[1]), ORANGE, 2, tipLength=0.15)
-    if brain.state in ("HANDOFF", "SAFE_STOP"):  # the square the hand-off model looks at
-        x1, y1, x2, y2 = vision.crop_box(width, height, brain.cfg.handoff.wrist_crop)
+    if brain.state in ("VERIFY", "HANDOFF", "SAFE_STOP"):  # the square the verify and hand-off models look at
+        x1, y1, x2, y2 = vision.gripper_box_pixels(width, height, brain.cfg.gripper_box)
         cv2.rectangle(img, (x1, y1), (x2, y2), WHITE, 2)
-        _label(img, "hand-off crop", x1 + 4, y1 + 16, WHITE, 0.45)
+        _label(img, "gripper box", x1 + 4, y1 + 16, WHITE, 0.45)
     row = 0
     if "held_p" in view:
         _bar(img, "P(held)", view["held_p"], brain.cfg.verify.threshold, row)
