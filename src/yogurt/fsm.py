@@ -831,10 +831,11 @@ class Brain:
         s, attempt = self.cfg.grasp.script, self.request.attempts
         self.view["target"] = (s.target.x, s.target.y, s.target.size)
         await self.arm.goto({"gripper": s.open_pct})
-        start, misses, grown = None, 0, 0.0
+        start, misses, grown, by_operator = None, 0, 0.0, False
         for step in range(1, s.max_steps + 1):
             if self.take("grasped"):
                 self.say("operator says the gripper is around the cube")
+                by_operator = True
                 break
             await asyncio.sleep(s.settle_s)  # let the arm and the picture settle after the last move
             look = await self._look()
@@ -866,10 +867,12 @@ class Brain:
             return "CHECK"
         reach, height, pitch = kinematics.plane(self.arm.pos)
         down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
-        # ... and at least down to the height demonstrations close at (5-7 cm): at a shallow angle the cube can sit
-        # in the picture where it sits between the jaws while the jaws are still well above it.
+        # ... and, when the camera lined the cube up, at least down to the height demonstrations close at (5-7 cm): at
+        # a shallow angle the cube can sit in the picture where it sits between the jaws while the jaws are still
+        # well above it. Not when the operator said the jaws are around it: they may be pressed with the arm still
+        # in the survey pose, 23 cm up, and that would lunge 30 cm forward and down onto the table.
         close_h = getattr(s, "close_height_m", 0.062)
-        push = max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
+        push = s.final_push_m if by_operator else max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
         pushed = kinematics.solve(self.arm.pos, reach + push * np.cos(down),
                                   max(s.min_height_m, height - push * np.sin(down)), pitch)
         if pushed is not None:
