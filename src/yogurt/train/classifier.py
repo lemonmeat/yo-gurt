@@ -6,13 +6,13 @@
 Reads   data/<task>/<label>/<session>/*.jpg   (two labels per task, see TASKS)
 Writes  models/<task>.onnx and models/<task>.json
 
-A MobileNetV3-small pretrained on ImageNet is fine-tuned on whole (squashed) wrist frames. Whole
-recording sessions are held out for validation, because neighbouring frames are near-duplicates.
+A MobileNetV3-small pretrained on ImageNet is fine-tuned on the gripper box (below), squashed to
+224 x 224. Whole recording sessions are held out for validation, because neighbouring frames are near-duplicates.
 
-handoff_grab looks only at a square of the wrist picture around the cup (handoff.wrist_crop in
-config/robot.yaml), so the fingers on the cup get more detail and people in the background drop out.
-Pictures are saved whole and cropped here; the crop is written into the model's .json, and the robot
-cuts out the same square (vision.Classifier).
+Both models look only at the gripper box, a square of the wrist picture around the gripper (gripper_box
+in config/robot.yaml), so the cup in the jaws and the fingers on it get more detail and people in the
+background drop out. Pictures are saved whole and cut down here; the box is written into the model's
+.json, and the robot cuts out the same square (vision.Classifier).
 """
 
 import argparse
@@ -29,11 +29,6 @@ from .. import config, vision
 
 TASKS = {"grasp_verify": ["empty", "held"], "handoff_grab": ["not_grabbed", "grabbed"]}  # second label = "yes"
 SIZE = 224
-
-
-def crop_for(task: str, cfg) -> dict | None:
-    """The square of the picture a task's model looks at, or None for the whole picture."""
-    return dict(cfg.handoff.wrist_crop) if task == "handoff_grab" else None
 
 
 class Net(nn.Module):
@@ -64,10 +59,11 @@ class Net(nn.Module):
         return self.backbone((image - self.mean) / self.std)
 
 
-def load_image(file, augment: bool, rng: random.Random, crop: dict | None = None) -> np.ndarray:
+def load_image(file, augment: bool, rng: random.Random, box: dict | None = None) -> np.ndarray:
+    """A training picture, cut down to the gripper box (if given) and squashed to SIZE x SIZE."""
     image = cv2.imread(str(file))
-    if crop:
-        x1, y1, x2, y2 = vision.crop_box(image.shape[1], image.shape[0], crop)
+    if box:
+        x1, y1, x2, y2 = vision.gripper_box_pixels(image.shape[1], image.shape[0], box)
         image = image[y1:y2, x1:x2]
     if augment:  # lighting and small framing changes; no flips, the gripper always looks the same way round
         h, w = image.shape[:2]
@@ -80,13 +76,13 @@ def load_image(file, augment: bool, rng: random.Random, crop: dict | None = None
     return np.ascontiguousarray(image.transpose(2, 0, 1), dtype=np.float32) / 255
 
 
-def batches(items, size, augment, rng, crop=None):
+def batches(items, size, augment, rng, box=None):
     items = items[:]
     if augment:
         rng.shuffle(items)
     for i in range(0, len(items), size):
         chunk = items[i:i + size]
-        yield (torch.from_numpy(np.stack([load_image(f, augment, rng, crop) for f, _ in chunk])),
+        yield (torch.from_numpy(np.stack([load_image(f, augment, rng, box) for f, _ in chunk])),
                torch.tensor([label for _, label in chunk]))
 
 
@@ -98,9 +94,8 @@ def main() -> None:
     cfg, rng = config.load("laptop"), random.Random(0)
     torch.manual_seed(0)
     labels, root = TASKS[args.task], config.ROOT / "data" / args.task
-    crop = crop_for(args.task, cfg)
-    if crop:
-        print(f"looking at a square of the picture: {crop} (handoff.wrist_crop)")
+    box = dict(cfg.gripper_box)
+    print(f"looking at the gripper box: {box}")
 
     train, val = [], []
     for index, label in enumerate(labels):
@@ -132,7 +127,7 @@ def main() -> None:
     best, best_state = -1.0, None
     for epoch in range(1, args.epochs + 1):
         model.train()
-        for x, y in batches(train, 32, True, rng, crop):
+        for x, y in batches(train, 32, True, rng, box):
             loss = loss_fn(model(x.to(device)), y.to(device))
             optimiser.zero_grad()
             loss.backward()
@@ -140,7 +135,7 @@ def main() -> None:
         model.eval()
         confusion = np.zeros((2, 2), int)
         with torch.no_grad():
-            for x, y in batches(val, 64, False, rng, crop):
+            for x, y in batches(val, 64, False, rng, box):
                 for truth, guess in zip(y.tolist(), model(x.to(device)).argmax(1).tolist(), strict=True):
                     confusion[truth, guess] += 1
         balanced = float(np.mean([confusion[i, i] / max(1, confusion[i].sum()) for i in range(2)]))
@@ -156,7 +151,7 @@ def main() -> None:
     torch.onnx.export(model, torch.zeros(1, 3, SIZE, SIZE), str(out), input_names=["image"],
                       output_names=["logits"], dynamo=False)
     out.with_suffix(".json").write_text(json.dumps(
-        {"classes": labels, "validation_balanced_accuracy": round(best, 3), **({"crop": crop} if crop else {}),
+        {"classes": labels, "validation_balanced_accuracy": round(best, 3), "gripper_box": box,
          "images": {"train": len(train), "validation": len(val)}}, indent=2))
     print(f"wrote {out} (validation balanced accuracy {best:.3f}) - restart the app or press Reload models")
 

@@ -157,9 +157,10 @@ class Brain:
         self.detector = attempt("yogurt_detector", lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
         self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
         self.grab_model = attempt("handoff_grab", lambda f: vision.Classifier(infer.load(f)))
-        if self.grab_model is not None and self.grab_model.crop != dict(self.cfg.handoff.wrist_crop):
-            trained_on = self.grab_model.crop or "the whole picture"
-            self.models["handoff_grab"] = f"ready, but trained on {trained_on}, not handoff.wrist_crop: retrain"
+        for name, model in (("grasp_verify", self.verifier), ("handoff_grab", self.grab_model)):
+            if model is not None and model.gripper_box != dict(self.cfg.gripper_box):
+                trained_on = model.gripper_box or "the whole picture"
+                self.models[name] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
         if self.cfg.grasp.mode == "act":
             self.policy = None   # let the old policy go before the new one is loaded: the Pi has little memory
             self.policy = attempt("act_grasp", grasp_policy)

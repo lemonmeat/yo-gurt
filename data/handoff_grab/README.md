@@ -4,17 +4,18 @@ In Handoff the arm holds the cup out and this model watches the wrist picture. W
 `grabbed` for 0.4 s the gripper opens. If the gripper opens too early the yogurt lands on the floor,
 so the `not_grabbed` examples that look almost like a grab are the ones that matter.
 
-## The crop: what the model looks at
+## The gripper box: what the model looks at
 
-The model sees only a square of the wrist picture around the cup (`handoff.wrist_crop` in
-`config/robot.yaml`), not the whole wide-angle frame: fingers on the cup get more detail, and people
-in the background, which the model would otherwise learn instead of the hand, drop out. In Handoff
-and Safe Stop the wrist video draws it as the white **hand-off crop** box.
+The model sees only the gripper box, a square of the wrist picture around the gripper (`gripper_box`
+in `config/robot.yaml`), not the whole wide-angle frame: fingers on the cup get more detail, and people
+in the background, which the model would otherwise learn instead of the hand, drop out. In Verify,
+Handoff and Safe Stop the wrist video draws it as the white **gripper box**. The grasp-verification
+model looks at the same box, so changing it means retraining both.
 
 Set it once, with the arm holding the cup in the handoff pose: the cup and the space a hand needs
 around it on every side should fill the box. Change `x`, `y` (the centre, as fractions of the width
 and height) and `size` (as a fraction of the height), restart, look again. Pictures are saved whole, so
-a new crop needs only a retrain. Record every burst, `grabbed` and `not_grabbed`, in the same arm pose,
+a new box needs only a retrain. Record every burst, `grabbed` and `not_grabbed`, in the same arm pose,
 so the cup always sits in the same place in the picture.
 
 ## Record (Lab → Wrist images → Hand-off — grabbed / not grabbed)
@@ -42,8 +43,8 @@ yet (or no longer) holding on.
 uv run python -m yogurt.train.classifier handoff_grab
 ```
 
-Writes `models/handoff_grab.onnx` and, in `models/handoff_grab.json`, the crop it was trained on; the
-robot cuts out the same square. If `handoff.wrist_crop` changes afterwards, the robot page says the
+Writes `models/handoff_grab.onnx` and, in `models/handoff_grab.json`, the gripper box it was trained on;
+the robot cuts out the same square. If `gripper_box` changes afterwards, the robot page says the
 model needs retraining. During Handoff the wrist video shows P(grabbed) against
 `handoff.threshold`; raise the threshold or `handoff.hold_s` in `config/robot.yaml` if it lets go too
 eagerly.

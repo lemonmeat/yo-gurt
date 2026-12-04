@@ -3,6 +3,12 @@
 After the grasp, the arm lifts to the Verify pose (the `survey` pose, gripper left as it is) and
 this model looks at the wrist picture: `held` or `empty`. `empty` sends the robot back to Check.
 
+The model sees only the gripper box (`gripper_box` in `config/robot.yaml`), the square of the wrist
+picture around the gripper that the hand-off model also uses: the cup in the jaws gets more detail and
+the background drops out. The wrist video draws it as the white **gripper box**. Pictures are saved
+whole, so a new box needs only a retrain; the box a model was trained on is in `models/grasp_verify.json`,
+and the robot page says the model needs retraining if `gripper_box` changes afterwards.
+
 ## Record (Lab → Wrist images → Grasp check — held / empty)
 
 The pictures must be taken in the Verify pose, which the robot reaches by itself. The buttons under

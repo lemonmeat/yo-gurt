@@ -1675,10 +1675,10 @@ const REQUEST = ["Start a request", "command", "give me the yogurt", ["IDLE"]];
 const HELPERS = {
   yogurt_detection: {hint:"In Safe Stop, move to the survey pose (the view Check has), put the cup down, start saving and turn the arm so the cup crosses the picture.",
     buttons:[["Survey pose", "pose", "survey", ["SAFE_STOP"]], ["Pan −5°", "jog", -5, ["SAFE_STOP"]], ["Pan +5°", "jog", 5, ["SAFE_STOP"]]]},
-  grasp_verify: {hint:"Run a request through to Verify: the arm lifts the cup to the camera and waits there. Save a burst while it waits; Not held sends it round again for the next one.",
+  grasp_verify: {hint:"Run a request through to Verify: the arm lifts the cup to the camera and waits there. Save a burst while it waits; Not held sends it round again for the next one. The model only sees the white gripper box.",
     buttons:[["Idle", "state", "IDLE", null], REQUEST, ["Yogurt centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
              ["Not held — go round again", "held", false, ["VERIFY"]]]},
-  handoff_grab: {hint:"Run a request through to Handoff (arm stretched out holding the cup), then SAFE STOP so it stays put. Use that same pose for every burst, grabbed and not grabbed. The model only sees the white hand-off crop box: keep the cup and the hand around it inside it. Rest the arm with Return about once a minute: the shoulder works hard in that pose.",
+  handoff_grab: {hint:"Run a request through to Handoff (arm stretched out holding the cup), then SAFE STOP so it stays put. Use that same pose for every burst, grabbed and not grabbed. The model only sees the white gripper box: keep the cup and the hand around it inside it. Rest the arm with Return about once a minute: the shoulder works hard in that pose.",
     buttons:[["Idle", "state", "IDLE", null], REQUEST, ["Yogurt centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
              ["Held — go to Handoff", "held", true, ["VERIFY"]], ["Return (rest the arm)", "state", "RETURN", null]]},
 };

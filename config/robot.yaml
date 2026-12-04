@@ -104,6 +104,16 @@ dart:
     wrist_roll: 3.0
     gripper: 0.0          # gripper noise drops cups; leave it alone
 
+# The square of the wrist picture around the gripper. The grasp-verification and hand-off models look
+# only at it, not the whole frame: the cup in the jaws (and the fingers on it) get more detail and people
+# in the background drop out. The wrist camera rides on the gripper, so the cup it holds stays in the same
+# place in the picture in every pose. The wrist video draws it (in Verify, Handoff and Safe Stop) as the
+# "gripper box". Pictures are saved whole, so changing this needs only a retrain, not new recordings.
+gripper_box:
+  x: 0.5                  # centre, as a fraction of the picture width from the left
+  y: 0.7                  # centre, as a fraction of the picture height from the top
+  size: 0.6               # side, as a fraction of the picture height
+
 verify:
   threshold: 0.5          # P(held) needed
   window_s: 1.0           # averaged over this long
@@ -114,11 +124,3 @@ handoff:
   hold_s: 0.4             # ... for this long before letting go
   release_wait_s: 1.5     # keep still after opening, so the cup is clear before retracting
   max_face_shift_deg: 30  # if the target's own face is not in view, the nearest face this close to where they were
-  # The hand-off model looks at a square of the wrist picture around the cup, not the whole frame: the
-  # fingers on the cup get more detail and people in the background drop out. The wrist video draws it
-  # (in Handoff and Safe Stop) as the "hand-off crop" box. Pictures are saved whole, so changing this
-  # needs only a retrain, not new recordings.
-  wrist_crop:
-    x: 0.5                # centre, as a fraction of the picture width from the left
-    y: 0.7                # centre, as a fraction of the picture height from the top
-    size: 0.6             # side, as a fraction of the picture height

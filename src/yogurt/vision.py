@@ -36,12 +36,13 @@ def column_for(bearing: float, width: int, hfov_deg: float) -> float:
     return width / 2 + focal * math.tan(math.radians(max(-85.0, min(85.0, bearing))))
 
 
-def crop_box(width: int, height: int, crop) -> tuple[int, int, int, int]:
-    """A square of side crop["size"] x the picture height, centred at (crop["x"] x width, crop["y"] x height),
-    moved inside the picture if it would stick out. Fractions, so it fits any resolution."""
-    side = min(round(crop["size"] * height), width, height)
-    x1 = min(max(round(crop["x"] * width - side / 2), 0), width - side)
-    y1 = min(max(round(crop["y"] * height - side / 2), 0), height - side)
+def gripper_box_pixels(width: int, height: int, box) -> tuple[int, int, int, int]:
+    """The gripper box (config gripper_box) in pixels: a square of side box["size"] x the picture height,
+    centred at (box["x"] x width, box["y"] x height), moved inside the picture if it would stick out.
+    Fractions, so it fits any resolution."""
+    side = min(round(box["size"] * height), width, height)
+    x1 = min(max(round(box["x"] * width - side / 2), 0), width - side)
+    y1 = min(max(round(box["y"] * height - side / 2), 0), height - side)
     return x1, y1, x1 + side, y1 + side
 
 
@@ -340,17 +341,18 @@ class CubeTrack:
 class Classifier:
     """A two-class image classifier exported by yogurt.train.classifier; prob() is P(second class).
 
-    If the model was trained on a square of the picture (its .json has a "crop"), the same square is cut
+    If the model was trained on the gripper box (its .json has a "gripper_box"), the same square is cut
     out here, so the robot always sees what training saw."""
 
     def __init__(self, model):
         self.model = model
         self.classes = model.meta["classes"]
-        self.crop = model.meta.get("crop")
+        # "crop" is the key models trained before the box was renamed wrote.
+        self.gripper_box = model.meta.get("gripper_box", model.meta.get("crop"))
 
     def prob(self, frame: np.ndarray) -> float:
-        if self.crop:
-            x1, y1, x2, y2 = crop_box(frame.shape[1], frame.shape[0], self.crop)
+        if self.gripper_box:
+            x1, y1, x2, y2 = gripper_box_pixels(frame.shape[1], frame.shape[0], self.gripper_box)
             frame = frame[y1:y2, x1:x2]
         small = cv2.resize(frame, (self.model.width, self.model.height), interpolation=cv2.INTER_AREA)
         logits = np.asarray(self.model.run(cv2.cvtColor(small, cv2.COLOR_BGR2RGB))[0], dtype=np.float64).reshape(-1)
