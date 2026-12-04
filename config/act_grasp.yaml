@@ -1,0 +1,9 @@
+# The wrist-only ACT grasp policy: 40k steps of the image-transforms run on JonPizza/yogurt-grasp-act
+# (lemonmeat/yogurt-models act_grasp/040000). restart_app.sh uses this file unless given another.
+#   uv run yogurt pi --config config/act_grasp.yaml
+
+grasp:
+  mode: act
+
+models:
+  act_grasp: models/act_grasp/040000/pretrained_model/

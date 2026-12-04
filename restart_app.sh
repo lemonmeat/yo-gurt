@@ -2,11 +2,11 @@
 # Restart the Yo-gurt app safely (see the memory note "restart only at rest"):
 #   - only if the robot is in IDLE, SAFE_STOP or KILLED with the arm at home (or the app is not running);
 #   - never starts a second copy: the old process must be gone first (SIGINT, then SIGTERM after 20 s).
-# Usage: ~/yo-gurt/restart_app.sh [config overlay, default config/act_v2.yaml]
+# Usage: ~/yo-gurt/restart_app.sh [config overlay, default config/act_grasp.yaml]
 set -u
 cd ~/yo-gurt || exit 1
-CONFIG=${1:-config/act_v2.yaml}
-LOG=runs/2026-12-03_act_v2/yogurt_ui.log
+CONFIG=${1:-config/act_grasp.yaml}
+LOG=runs/yogurt_ui.log
 app_pid() { pgrep -f "^/home/gurt/yo-gurt/.venv/bin/python .venv/bin/yogurt pi"; }
 
 pid=$(app_pid)
