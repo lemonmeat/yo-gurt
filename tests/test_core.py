@@ -253,3 +253,33 @@ def test_wrist_classifiers_see_the_same_gripper_box_in_training_and_on_the_robot
 
     vision.Classifier(Model()).prob(picture)
     assert seen[0].min() > 230                                             # the robot cut out the same square
+
+
+def test_wrist_faces_are_named_only_after_a_clearly_alike_recent_base_face():
+    """A wrist face takes a base face's id only when alike enough, clearly ahead of the runner-up, seen recently,
+    and not already taken by a more alike wrist face."""
+    cfg = SimpleNamespace(same_face=0.36, margin=0.08, recent_s=30, min_size_px=60)
+    tracker = vision.PixelFaceTracker(cfg)
+    now = time.monotonic()
+    axis = np.eye(128, dtype=np.float32)
+
+    def look(*parts):   # a unit vector mixing a few base directions
+        v = sum(w * axis[i] for i, w in parts)
+        return v / np.linalg.norm(v)
+
+    def base(id_, vec, seen_ago=1.0):
+        return vision.Face(id_, (0, 0, 10, 10), 0.0, 0.0, 5.0, now - seen_ago, look=vec)
+
+    known = [base(1, look((0, 1.0))), base(2, look((1, 1.0))), base(3, look((2, 1.0)), seen_ago=120)]
+    faces = {
+        10: look((0, 1.0), (5, 0.3)),            # clearly person 1
+        11: look((0, 0.8), (5, 0.6)),            # also most like 1, but less: 1 is taken by 10
+        12: look((0, 0.6), (1, 0.6), (6, 0.5)),  # alike to 1 and 2 equally: no clear winner
+        13: look((2, 1.0)),                      # person 3, but 3 was last seen 2 minutes ago
+    }
+    for i, vec in faces.items():
+        tracker.faces[i] = vision.PixelFace(i, (0, 0, 80, 80), now, look=vec)
+    tracker._name(known, now)
+    named = {i: f.base_id for i, f in tracker.faces.items()}
+    assert named == {10: 1, 11: None, 12: None, 13: None}, named
+    assert tracker.faces[10].candidates[0][0] == 1 and len(tracker.faces[10].candidates) == 2   # 3 is too old

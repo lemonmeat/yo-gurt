@@ -23,6 +23,14 @@ base_camera:
   same_face: 0.20         # a face that comes back into view is the same person if it looks this alike (SFace cosine) ...
   forget_s: 300           # ... to one seen in the last this many seconds (faces are kept in memory only)
 
+# Faces on the wrist camera, kept by pixel, are named after the base-camera face they look like (SFace cosine).
+# The cameras differ (lens, angle, exposure), so the same person scores lower across them than on one camera.
+wrist_faces:
+  same_face: 0.36         # cosine needed to name a wrist face after a base face (SFace's usual threshold) ...
+  margin: 0.08            # ... and at least this much more alike than the next candidate
+  recent_s: 30            # only base faces seen in the last this many seconds are candidates
+  min_size_px: 60         # narrower faces (wrist-frame pixels), and faces cut off by the edge, give no new look
+
 mic:
   spacing_m: 0.02         # distance between the two microphone holes on the base camera
   flip: false             # true if a voice on the left shows up on the right of the overlay

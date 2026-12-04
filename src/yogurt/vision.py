@@ -246,8 +246,11 @@ class PixelFace:
     id: int
     box: tuple[int, int, int, int]   # x, y, w, h in wrist-frame pixels
     seen: float                      # time.monotonic() of the last sighting
-    base_id: int | None = None       # the base-camera face it looks like (the same person), if any is alike enough
-    alike: float = 0.0               # SFace cosine to the most alike base-camera face
+    base_id: int | None = None       # the base-camera face it is taken to be (the same person), if any
+    alike: float = 0.0               # SFace cosine to the most alike recent base-camera face
+    candidates: list = field(default_factory=list)   # [(base id, cosine)], most alike first (top 3)
+    score: float = 0.0               # YuNet's confidence that this is a face
+    quality: str = ""                # "ok", or why its look was not refreshed: "edge" (cut off), "small"
     look: np.ndarray | None = None   # SFace embedding (memory only, like FaceTracker's)
     looked: float = 0.0
 
@@ -256,10 +259,16 @@ class PixelFaceTracker:
     """YuNet faces on the wrist camera, kept by pixel position. A face within about a face width of one seen in the
     last FOLLOW_S is the same face; any other is new; a face out of sight for FOLLOW_S is forgotten (the camera
     moves with the arm, so an old pixel position means nothing). Each face is named after the base-camera face it
-    looks like (SFace, refreshed every LOOK_EVERY_S). It times itself (detect, look) to judge its cost on the Pi."""
+    looks like (SFace, refreshed every LOOK_EVERY_S). It times itself (detect, look) to judge its cost on the Pi.
 
-    def __init__(self, same_face: float = 0.36):
-        self.same_face = same_face
+    Naming (cfg = the wrist_faces section of robot.yaml): only base faces seen in the last recent_s are candidates;
+    a wrist face takes a base face's id when it is at least same_face alike and margin more alike than the next
+    candidate, each base face going to one wrist face at most (the most alike). A face cut off by the picture's
+    edge or narrower than min_size_px keeps its old look: those views make poor embeddings."""
+
+    def __init__(self, cfg):
+        self.same_face, self.margin, self.recent_s, self.min_size_px = (
+            cfg.same_face, cfg.margin, cfg.recent_s, cfg.min_size_px)
         self.detector = cv2.FaceDetectorYN.create(str(YUNET), "", (DETECT_WIDTH, DETECT_WIDTH), 0.7, 0.3, 20)
         self.recognizer = cv2.FaceRecognizerSF.create(str(SFACE), "")
         self.faces: dict[int, PixelFace] = {}
@@ -296,18 +305,39 @@ class PixelFaceTracker:
                 else:
                     face = self.faces[self._next_id] = PixelFace(self._next_id, box, now)
                     self._next_id += 1
-                if face.look is None or now - face.looked >= LOOK_EVERY_S:
+                x, y, w, h = box
+                face.score = float(row[14])
+                face.quality = ("edge" if x <= 2 or y <= 2 or x + w >= width - 2 or y + h >= height - 2
+                                else "small" if w < self.min_size_px else "ok")
+                if face.quality == "ok" and (face.look is None or now - face.looked >= LOOK_EVERY_S):
                     t = time.monotonic()
                     look = _unit(self.recognizer.feature(self.recognizer.alignCrop(frame, row))[0])
                     self.look.add((time.monotonic() - t) * 1000)
                     face.look = look if face.look is None else _unit(0.8 * face.look + 0.2 * look)
                     face.looked = now
-                    best = max(((float(face.look @ k.look), k.id) for k in known if k.look is not None),
-                               default=(0.0, None))
-                    face.alike, face.base_id = best[0], (best[1] if best[0] >= self.same_face else None)
             for face in list(self.faces.values()):
                 if now - face.seen > FOLLOW_S:
                     del self.faces[face.id]
+            self._name(known, now)
+
+    def _name(self, known: list[Face], now: float) -> None:
+        """Which base-camera face is each wrist face? See the class docstring."""
+        recent = [k for k in known if k.look is not None and now - k.seen <= self.recent_s]
+        pairs = []
+        for face in self.faces.values():
+            face.base_id = None
+            ranked = sorted(((float(face.look @ k.look), k.id) for k in recent), reverse=True) \
+                if face.look is not None else []
+            face.candidates = [(i, round(a, 2)) for a, i in ranked[:3]]
+            face.alike = ranked[0][0] if ranked else 0.0
+            if ranked and ranked[0][0] >= self.same_face and \
+                    (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= self.margin):
+                pairs.append((-ranked[0][0], face.id, ranked[0][1]))
+        taken = set()
+        for _, wrist_id, base_id in sorted(pairs):   # most alike first; each base face goes to one wrist face
+            if base_id not in taken:
+                self.faces[wrist_id].base_id = base_id
+                taken.add(base_id)
 
     def visible(self, max_age_s: float = 0.5) -> list[PixelFace]:
         now = time.monotonic()

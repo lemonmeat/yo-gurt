@@ -144,9 +144,12 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
             x, y, w, h = (int(v * scale) for v in face.box)
             colour = YELLOW if face.base_id is not None and face.base_id == target else MAGENTA
             name = f"= #{face.base_id}" if face.base_id is not None else "unknown"
+            ranked = " ".join(f"#{i} {a:.2f}" for i, a in face.candidates) or "no look yet"
+            note = "" if face.quality == "ok" else f" [{face.quality}]"
             cv2.rectangle(img, (x, y), (x + w, y + h), colour, 2)
-            _label(img, f"wrist face {face.id} {name} ({face.alike:.2f}){' TARGET' if colour == YELLOW else ''}",
-                   x, y - 8, colour)
+            _label(img, f"wrist face {face.id} {name}{' TARGET' if colour == YELLOW else ''}{note}", x, y - 24,
+                   colour)
+            _label(img, ranked, x, y - 8, colour, 0.4)
         d, lk = brain.wrist_faces.detect, brain.wrist_faces.look
         _label(img, f"faces: {d.per_s:.0f}/s, YuNet {d.ms:.0f} ms, SFace {lk.ms:.0f} ms", 8, height - 36, MAGENTA,
                0.45)
