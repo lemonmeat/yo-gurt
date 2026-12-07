@@ -15,6 +15,10 @@ dependencies = [
     "torchvision",
     "piper-tts>=1.9,<2",                    # spoken replies (text-to-speech on the CPU; GPL-3.0)
     "pyobjc-framework-avfoundation>=10 ; sys_platform == 'darwin'",
+    # AI HAT+ 2 runtime (hailo_platform), Pi only. Not on PyPI: the wheel in vendor/ was built on the Pi from
+    # HailoRT 5.5.0 and needs that libhailort.so in /usr/local/lib (README, "Raspberry Pi 5 + AI HAT+ 2").
+    # Listed so `uv sync` installs it instead of removing it. The wheel is for Python 3.12 only (the Pi's venv).
+    "hailort==5.5.0 ; sys_platform == 'linux' and platform_machine == 'aarch64' and python_version == '3.12'",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +54,7 @@ explicit = true
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" }]
+hailort = { path = "vendor/hailort-5.5.0-cp312-cp312-linux_aarch64.whl" }
 
 [tool.ruff]
 line-length = 120

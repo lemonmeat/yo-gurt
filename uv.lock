@@ -1095,6 +1095,20 @@ wheels = [
 ]
 
 [[package]]
+name = "hailort"
+version = "5.5.0"
+source = { path = "vendor/hailort-5.5.0-cp312-cp312-linux_aarch64.whl" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { filename = "hailort-5.5.0-cp312-cp312-linux_aarch64.whl", hash = "sha256:dd4e424b39d5aea551e8207be8ae047a1d05cbc76b5dc5caaf345648507fa840" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy" }]
+
+[[package]]
 name = "hf-xet"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3760,6 +3774,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "faster-whisper" },
+    { name = "hailort", marker = "python_full_version < '3.13' and platform_machine == 'aarch64' and sys_platform == 'linux'" },
     { name = "lerobot", extra = ["dataset", "feetech"] },
     { name = "onnxruntime" },
     { name = "piper-tts" },
@@ -3791,6 +3806,7 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.9" },
     { name = "faster-whisper", specifier = ">=1.1" },
+    { name = "hailort", marker = "python_full_version == '3.12.*' and platform_machine == 'aarch64' and sys_platform == 'linux'", path = "vendor/hailort-5.5.0-cp312-cp312-linux_aarch64.whl" },
     { name = "lerobot", extras = ["feetech", "dataset"], specifier = ">=0.6.1,<0.7" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'", specifier = ">=0.6.1,<0.7" },
     { name = "onnx", marker = "extra == 'train'", specifier = ">=1.17" },

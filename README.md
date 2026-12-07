@@ -157,8 +157,13 @@ sudo apt install dkms hailo-h10-all && sudo reboot   # not hailo-all: that is th
 hailortcli fw-control identify                       # should say "Device Architecture: HAILO10H"
 ```
 
-HailoRT's Python package is installed for the system Python, so create the environment from it before
-`uv sync`: `uv venv --python /usr/bin/python3 --system-site-packages` (this project needs Python 3.12+).
+HailoRT's Python package (`hailort`, which provides `hailo_platform`) comes with `uv sync`: on Linux
+aarch64 with Python 3.12 it is installed from [vendor/](vendor/), a wheel built on the robot's Pi from
+[HailoRT 5.5.0](https://github.com/hailo-ai/hailort) (MIT, [vendor/LICENSE-hailort](vendor/LICENSE-hailort)).
+It needs `libhailort.so.5.5.0` on the system (in `/usr/local/lib` on the robot, built from the same source);
+a different HailoRT version needs a wheel built against it. To rebuild the wheel: configure and build the
+HailoRT source with `-DHAILO_BUILD_PYBIND=1`, then run
+`uv build --wheel --python .venv/bin/python` in `hailort/libhailort/bindings/python/platform`.
 
 **Compiling the detector** needs a Linux x86_64 computer (not the Pi, not a Mac) with Hailo's Dataflow
 Compiler **5.x** wheel, the one for Hailo-10H (Hailo-8 uses 3.x; their HEFs are not interchangeable),
