@@ -36,6 +36,27 @@ mic:
   flip: false             # true if a voice on the left shows up on the right of the overlay
   speech_rms: 0.012       # loudness (0..1) above which a 30 ms slice counts as speech
 
+# Spoken replies (talk.py): Piper text-to-speech on the robot's CPU, out of the loudspeaker (talk.device in the
+# hardware file). After Parse the robot says what it understood; in Handoff it tells the person to take the cup.
+# {recipient} is the command's word for who gets the yogurt, said back to the speaker: "my sister" -> "your sister".
+talk:
+  enabled: true
+  length_scale: 1.0       # > 1 speaks slower
+  volume: 1.0
+  echo_s: 0.4             # the microphones ignore this long after the robot stops talking (the room's echo)
+  lines:
+    for_requester: Okay, getting the yogurt for you.
+    for_other: Okay, I'll bring the yogurt to {recipient}.
+    nobody_else: I can't see {recipient}, so I'll bring the yogurt to you.
+    not_a_request: Sorry, I can only fetch the yogurt.
+    not_heard: Sorry, I didn't catch that.
+    cannot_understand: Sorry, I can't understand commands right now.
+    offer_requester: Here's your yogurt.
+    offer_other: Here's a yogurt for you. Someone asked me to bring it.
+    remind: Please take the yogurt from my hand.
+    taken: Enjoy!
+    not_taken: Nobody took the yogurt, so I'll put it back.
+
 wake:
   threshold: null         # null = use the threshold saved with the trained model
   frames: 2               # consecutive 100 ms windows above threshold needed to fire

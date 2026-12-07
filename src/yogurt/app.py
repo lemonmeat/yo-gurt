@@ -135,6 +135,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "microphone": mic_note or f"ok (level {mic.level:.3f}, room {mic.noise:.3f})",
                 "speech-to-text": brain.asr.error or ("ready" if brain.asr.model else "loading…"),
                 "language model": brain.slm_status,
+                "spoken replies": brain.talker.status,
                 "leader arm": cfg.leader.port or "not configured",
             },
             "machine": cfg.machine, "session": brain.session_status(),

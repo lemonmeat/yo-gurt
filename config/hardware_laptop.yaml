@@ -50,6 +50,10 @@ models:
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp           # LeRobot pretrained_model directory
   act_device: cpu                       # cpu | mps | cuda (on an M3 the CPU was faster than mps for ACT)
+  voice: models/piper/en_US-lessac-medium.onnx   # Piper voice for spoken replies (+ its .onnx.json)
+
+talk:
+  device: null            # loudspeaker for spoken replies: null = the default output, or a name (matched loosely)
 
 asr:
   model: base.en          # faster-whisper model name

@@ -49,6 +49,10 @@ models:
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp/040000/pretrained_model/
   act_device: cpu
+  voice: models/piper/en_US-lessac-medium.onnx   # Piper voice for spoken replies (+ its .onnx.json)
+
+talk:
+  device: null            # loudspeaker for spoken replies: null = the default output (PipeWire), or a name
 
 asr:
   model: tiny.en         # base.en is more accurate but about 3x slower on the Pi

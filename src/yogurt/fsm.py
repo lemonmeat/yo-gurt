@@ -29,6 +29,7 @@ from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .grasp import HeldRule, Look, Start, progress, servo_step
 from .parse import Command, parse_command
+from .talk import Talker, addressed
 
 log = logging.getLogger("yogurt.fsm")
 
@@ -78,6 +79,7 @@ class Brain:
         self.wrist_faces = vision.PixelFaceTracker(cfg.wrist_faces)   # by pixel, in WRIST_FACE_STATES
         self.base_face_perf = vision.Perf()   # the base camera's face tracking, timed alongside the wrist's
         self.asr = audio.Transcriber(cfg)
+        self.talker = Talker(cfg, mic)   # spoken replies (talk.py), loaded in the background
         self.session = lab.Session(cfg)
         self.capture = ImageCapture()
         self.state = "SAFE_STOP"
@@ -248,6 +250,15 @@ class Brain:
         self.events.appendleft({"time": time.strftime("%H:%M:%S"), "state": self.state, "message": message})
         log.info("[%s] %s", self.state, message)
 
+    def talk(self, line: str, **fields) -> None:
+        """Say one of talk.lines aloud, without waiting, and note it in the event log (also when there is no voice)."""
+        text = self.cfg.talk.lines[line].format(**fields)
+        heard = f"says “{text}”" if self.talker.piper is not None \
+            else f"would say “{text}” (voice {self.talker.status})"
+        self.events.appendleft({"time": time.strftime("%H:%M:%S"), "state": self.state, "message": heard})
+        log.info("[%s] %s", self.state, heard)
+        self.talker.speak(text)
+
     def signal(self, name: str, value=True) -> None:
         self.signals[name] = value
 
@@ -262,6 +273,7 @@ class Brain:
             self.disconnect(why if why != "operator" else "kill switch")
         elif state == "SAFE_STOP":
             self.arm.hold()
+            self.talker.stop()
         elif not self.arm.connected:
             raise ArmError("the arm is disconnected - press Reconnect first")
         self._forced, self._why = state, why
@@ -333,6 +345,7 @@ class Brain:
     def disconnect(self, reason: str) -> None:
         """Kill: release the servos and let go of every device."""
         self.arm.kill(reason)
+        self.talker.stop()
         self.session.close(reason)
         self.capture.stop()
         self.mic.close()
@@ -506,6 +519,9 @@ class Brain:
                 pass   # _autopilot_ready keeps the detail
             elif self.mic.error:
                 self.detail = f"Microphone unavailable ({self.mic.error}): press Wake or type a command."
+            elif now < self.mic.deaf_until + audio.WAKE_WINDOW_S:  # the robot's own words are still in the window
+                self.detail = "Talking - listening for “Yo, gurt” again once it has finished."
+                hits = 0
             elif now - entered > audio.WAKE_WINDOW_S:  # never judge audio from before Idle began
                 p = self.wake.score(self.mic.audio(now - audio.WAKE_WINDOW_S))
                 self.view["wake_p"] = p
@@ -519,6 +535,7 @@ class Brain:
 
     async def _listen(self) -> str:
         cfg, request = self.cfg.listen, self.request
+        self.talker.stop()   # somebody is talking to the robot: it stops talking (and the microphones listen again)
         voice_from = request.wake_at - audio.WAKE_WINDOW_S  # the wake phrase itself shows who is talking
         typed, speaker, voice = None, None, None
         while True:
@@ -574,10 +591,16 @@ class Brain:
             if "language model" in str(e):
                 self.slm_status = str(e)
             self.say(str(e))
+            self.talk("cannot_understand")
             return "IDLE"
         request.command = command
         if not command.give_yogurt:
-            self.say("that was not a request for the yogurt")
+            if request.heard.strip():
+                self.say("that was not a request for the yogurt")
+                self.talk("not_a_request")
+            else:
+                self.say("no words were made out in the command")
+                self.talk("not_heard")
             return "IDLE"
         if command.recipient == "someone_else" and request.others:
             # "him"/"her": the other person standing closest to the speaker
@@ -589,6 +612,14 @@ class Brain:
             if command.recipient == "someone_else" and not request.others else ""
         self.say(f"yogurt goes to “{command.recipient_words or 'me'}” = the {request.target_role}, "
                  f"{self._person_name(request.target)}{note}")
+        # Say back what was understood: who it is for, and when nobody else is in view, that it goes to the speaker.
+        recipient = addressed(command.recipient_words) or "them"
+        if request.target_role == "other":
+            self.talk("for_other", recipient=recipient)
+        elif command.recipient == "someone_else":
+            self.talk("nobody_else", recipient=recipient)
+        else:
+            self.talk("for_requester")
         return "CHECK"
 
     def _cube_box(self, bgr: np.ndarray):
@@ -1122,8 +1153,12 @@ class Brain:
         self.detail = f"Turning to the {role} ({self._person_name(target)}), then reaching out."
         await self.arm.goto({"shoulder_pan": pan})
         await self.arm.goto(self.pose("handoff", pan=pan, gripper=False))
-        deadline, above = time.monotonic() + cfg.timeout_s, None
+        self.talk("offer_other" if request.target_role == "other" else "offer_requester")
+        deadline, above, reminded = time.monotonic() + cfg.timeout_s, None, False
         while (left := deadline - time.monotonic()) > 0:
+            if not reminded and left < cfg.timeout_s / 2:   # half the wait gone and nobody has taken it
+                self.talk("remind")
+                reminded = True
             pan_now = self._locate(target)
             if abs(pan_now - self.arm.target["shoulder_pan"]) > 8:  # they moved: follow, gently
                 self.arm.set_target({"shoulder_pan": pan_now}, self.cfg.listen.follow_speed_dps / 2)
@@ -1143,11 +1178,14 @@ class Brain:
                            f"({self._person_name(target)}); {waiting}. Giving up in {left:.0f} s.")
             if taken:
                 self.say("the cup was taken - letting go")
+                self.talk("taken")
                 await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
                 await asyncio.sleep(cfg.release_wait_s)
                 return "RETURN"
             await asyncio.sleep(0.05)
         self.say(f"nobody took the yogurt in {cfg.timeout_s} s - putting it back")
+        # Without the grasp pose it cannot be put back (_put_back holds it in Safe Stop): ask once more instead.
+        self.talk("not_taken" if request.grasp_pose is not None else "remind")
         return await self._put_back()
 
     async def _put_back(self) -> str:

@@ -85,17 +85,19 @@ def delay_to_bearing(delay_s: float, spacing_m: float) -> float:
 # ---- microphone -----------------------------------------------------------------------------
 
 
-def find_mic(name) -> int:
+def find_mic(name, kind: str = "input") -> int:
+    """The sound device whose name contains this one (loosely matched), among inputs or outputs."""
     import sounddevice as sd
 
     if isinstance(name, int):
         return name
     key = re.sub(r"[^a-z0-9]", "", str(name).lower())
-    inputs = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
-    matches = [i for i, device in inputs if key in re.sub(r"[^a-z0-9]", "", device.lower())]
+    present = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d[f"max_{kind}_channels"] > 0]
+    matches = [i for i, device in present if key in re.sub(r"[^a-z0-9]", "", device.lower())]
     if len(matches) != 1:
         problem = "not found" if not matches else "matches more than one device"
-        raise RuntimeError(f"microphone '{name}' {problem}; inputs present: {[n for _, n in inputs]}")
+        what = "microphone" if kind == "input" else "speaker"
+        raise RuntimeError(f"{what} '{name}' {problem}; {kind}s present: {[n for _, n in present]}")
     return matches[0]
 
 
@@ -116,6 +118,7 @@ class Mic:
         self.noise = 0.0                 # slow-moving estimate of the room's background level
         self.last_voice = 0.0            # time.monotonic() of the newest block that held speech
         self.voice: deque = deque()      # (time, bearing_deg or None) for every recent block of speech
+        self.deaf_until = 0.0            # time.monotonic() until which the robot itself is talking (talk.Talker)
         self.error: str | None = "not opened yet"
         self.channels = 0
         self._tail = np.zeros(len(self.taps) - 1, np.float32)
@@ -151,6 +154,11 @@ class Mic:
             self._stream.close()
         self._stream, self.error = None, "closed"
 
+    def ignore(self, until: float) -> None:
+        """The robot is talking until then: what the microphones hear meanwhile is its own voice, not speech.
+        Each call replaces the last, so a line cut short gives the microphones back early."""
+        self.deaf_until = until
+
     def _on_block(self, block: np.ndarray, frames: int, time_info, status) -> None:
         self.feed(block.copy(), time.monotonic())
 
@@ -160,9 +168,11 @@ class Mic:
         self._tail = mono[-(len(self.taps) - 1):]
         samples = np.convolve(mono, self.taps, "valid")[::self.step]
         level = float(np.sqrt(np.mean(samples ** 2)))
+        deaf = now < self.deaf_until  # the robot's own voice: neither background nor somebody speaking
         # Background level: drops quickly to any quieter block, creeps up slowly otherwise.
-        self.noise = level if level < self.noise or self.noise == 0 else self.noise + (level - self.noise) * 0.002
-        voiced = level > max(self.cfg.speech_rms, 3 * self.noise)
+        if not deaf:
+            self.noise = level if level < self.noise or self.noise == 0 else self.noise + (level - self.noise) * 0.002
+        voiced = not deaf and level > max(self.cfg.speech_rms, 3 * self.noise)
         with self._lock:
             at = self.written % len(self.ring)
             first = min(len(samples), len(self.ring) - at)

@@ -17,6 +17,7 @@ detector's boxes) and wake-word clips (record, play, relabel, delete).
 uv sync                                    # Python 3.12+, installs everything the robot needs
 brew install ollama                        # the local language model server (Linux: see "Raspberry Pi")
 brew services start ollama && ollama pull gemma3:1b
+uv run python -m piper_tts.download_voices en_US-lessac-medium --download-dir models/piper   # spoken replies
 uv sync --extra train                      # only on the machine that trains/exports models
 uv run python -m yogurt.train.detector pretrained   # writes the ready-made detector to models/
 
@@ -36,17 +37,40 @@ The program starts in **Safe Stop**: the arm holds wherever it is and nothing mo
 |---|---|---|---|
 | **Idle** | Rests in the `idle` pose, listening for "Yo, gurt". | `wake_word.onnx` (you train it) | **Wake** button, or type a command |
 | **Listen** | Records the command. Estimates who is speaking from the two microphones (time difference → bearing) and from mouth movement on each face; turns the arm to face them. No speech in 4 s → Idle. | YuNet face detector (bundled) | — |
-| **Parse** | Speech → text → "is this a yogurt request, and for whom?" "me" → the requester; "him/her/a name" → the other person nearest the requester. | faster-whisper, `gemma3:1b` via Ollama | type the command |
+| **Parse** | Speech → text → "is this a yogurt request, and for whom?" "me" → the requester; "him/her/a name" → the other person nearest the requester. Says back what it understood ("Okay, I'll bring the yogurt to your sister.") or why it will not act. | faster-whisper, `gemma3:1b` via Ollama, Piper voice | type the command |
 | **Check** | Raises the wrist camera, sweeps left → right until it sees a cup, then turns until the cup is centred. That is the pre-grasp pose. Nothing found → Idle. | `yogurt_detector.onnx` | **Yogurt centred** button |
 | **Grasp** | `grasp.mode: scripted`: opens the gripper and moves in small steps, one look at the wrist camera each, until the cube sits between the jaws (the green box on the wrist video); closes and lifts. `grasp.mode: act`: runs the ACT policy for `grasp.duration_s`. | scripted: none. act: `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
 | **Verify** | Lifts the cup in front of the wrist camera and asks "is it held?". No → back to Check, for as long as it takes. | `grasp_verify.onnx` (you train it) | **Held / Not held** |
-| **Handoff** | Turns to the target person, reaches out, waits for a hand to take the cup, lets go. Nobody in 10 s → puts the cup back where the gripper closed on it. | `handoff_grab.onnx` (you train it) | **Taken** |
+| **Handoff** | Turns to the target person, reaches out ("Here's your yogurt."), waits for a hand to take the cup (asks again halfway), lets go ("Enjoy!"). Nobody in `handoff.timeout_s` → says so and puts the cup back where the gripper closed on it. | `handoff_grab.onnx` (you train it) | **Taken** |
 | **Return** | Back to the `idle` pose, then Idle. | — | — |
 | **Safe Stop** | Freezes the arm; servos stay powered and hold. (Space bar) | — | — |
 | **Kill** | Releases every servo and disconnects arm, cameras and microphone. (Esc) **Reconnect hardware** brings it back, in Safe Stop. | — | — |
 
 Click any state in the top bar to jump straight to it. The wake word can only fire in Idle, so the
 word "yogurt" inside a command can never re-trigger it.
+
+## Spoken replies
+
+After Parse the robot says what it understood, and in Handoff it tells the person to take the cup
+([src/yogurt/talk.py](src/yogurt/talk.py)). The speech is made on the robot itself by
+[Piper](https://github.com/OHF-Voice/piper1-gpl) (an ONNX voice, on the CPU; nothing goes online) and
+played on the default sound output, or the one named by `talk.device` in the hardware file. Get the voice
+once per machine:
+
+```bash
+uv run python -m piper_tts.download_voices en_US-lessac-medium --download-dir models/piper
+```
+
+That writes `models/piper/en_US-lessac-medium.onnx` and its `.onnx.json` (`models.voice` in the hardware
+file; any other [Piper voice](https://huggingface.co/rhasspy/piper-voices) works; `-low` and `-x_low`
+voices are quicker on the Pi). The lines are `talk.lines` in `config/robot.yaml`: which one is said is decided from
+the language model's answer, so a reply never says anything the parse did not. Every line also goes in
+the event log ("says …"), and if the voice is missing the robot works silently and the log shows what it
+would have said. The "Models and hardware" panel shows the voice under "spoken replies".
+
+While the robot talks, and for `talk.echo_s` after, the microphones ignore what they hear: its own
+words cannot fire the wake word, count as a command or turn the arm towards the loudspeaker. Safe Stop,
+Kill and the start of Listen cut it off mid-sentence. **Not yet heard on the robot.**
 
 ## First time with the real arm
 
@@ -110,7 +134,7 @@ framing, and it will also fire on mugs. Treat it as a way to get started and tra
 ## Raspberry Pi 5 + AI HAT+ 2
 
 ```bash
-sudo apt install libportaudio2
+sudo apt install libportaudio2                # microphone and loudspeaker
 curl -LsSf https://astral.sh/uv/install.sh | sh
 curl -fsSL https://ollama.com/install.sh | sh && ollama pull gemma3:1b
 git clone <this repo> && cd yo-gurt && uv sync
@@ -177,6 +201,7 @@ src/yogurt/arm.py        the arm and its safety limits
 src/yogurt/audio.py      microphone, voice direction, wake word, speech-to-text
 src/yogurt/vision.py     faces and mouth movement, yogurt detector, classifiers
 src/yogurt/parse.py      the language-model command parser
+src/yogurt/talk.py       spoken replies (Piper text-to-speech)
 src/yogurt/grasp.py      ACT policy runner, and the scripted grasp's steering step
 src/yogurt/kinematics.py SO-101 forward/inverse kinematics (from the so101_new_calib URDF)
 src/yogurt/collect.py    wake-word clips, wrist-image bursts and detector boxes: record, list, move, delete
