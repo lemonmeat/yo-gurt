@@ -90,7 +90,16 @@ grasp:
   n_action_steps: [100, 60, 50, 30]
   image_width: 640        # Lab demos record the wrist frame at this size (a trained policy uses its own)
   image_height: 360
-  mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model
+  mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model.
+                          # hybrid: grasp.script's approach, then the ACT policy for the last part (grasp.hybrid)
+  # Hybrid grasp: an ACT policy only grasps well near where its demonstrations put the cube. The scripted approach
+  # (below) gets the gripper close to the cube wherever it stands, steering on the detector's box, then hands over:
+  # from there on the picture looks alike for every cube position, the part the policy learned best.
+  hybrid:
+    handoff_at: 0.5         # hand over once the cube has grown this far from its first size to its grasp size
+                            # (grasp.progress: 0 = where Check left the arm, 1 = between the jaws), or once lined up
+    n_action_steps: [30]    # ACT steps run from each chunk after the handover (the cube is near: look often)
+    duration_s: 15          # how long the ACT policy runs after the handover before Verify
   # Scripted grasp (grasp.servo_step): from the survey pose, look at the wrist camera and make one small move at a
   # time until the cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101
   # model (kinematics.py): reach and height of the point between the jaw tips, from the base.
@@ -107,6 +116,15 @@ grasp:
     max_step_m: 0.03        # never move more than this per step
     fine_after: 0.7         # once the cube has grown this far to its grasp size: half-size steps, and losing
                             # sight of it means it is between the jaws (close) rather than lost (Check again)
+    # The jaws hide the cube's lower part in the last ~1.5 s of the way in. In 6 demonstrations (collection_1201_1,
+    # the 4 s before the jaws closed) the detector's box stayed right then (same place and size from frame to frame)
+    # but once its bottom edge passed 0.85 of the picture a third of its scores were 0.20-0.35, under
+    # check.confidence (none under 0.20); some frames showed nothing, and in 3 of 6 the cube was gone for the last
+    # ~1 s, last seen with its box's bottom at 0.83-0.96. After the jaws close it is gone altogether.
+    track_confidence: 0.2   # score enough for the cube the approach is already following ...
+    track_jump: 0.15        # ... if its centre is this near (picture fractions) where the cube was last seen
+    jaws_y: 0.80            # a cube whose box reaches below this line (fraction of the picture height from the top)
+                            # is going behind the jaws: losing sight of it then means it is between them (close)
     min_height_m: 0.035     # never take the jaw tips lower than this (the table is about 2 cm below)
     final_push_m: 0.025     # once lined up, push the open jaws this much further along the gripper, then close
     open_pct: 90            # gripper opening on the way in: wide, so the jaws clear a cube turned at an angle

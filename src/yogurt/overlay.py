@@ -3,9 +3,10 @@
 Base camera:  every face with its role (REQUESTER / OTHER / TARGET) and mouth movement, the direction
               the microphones hear the voice from, and where the arm is pointing.
 Wrist camera: yogurt detections, how far the cup is from the centre line, and the live answers of the
-              grasp-verification and hand-off models; in a scripted grasp, where the cube has to end up
-              (between the jaws) for the gripper to close; in Verify, Handoff and Safe Stop, the gripper
-              box, the square of the picture both of those models look at (gripper_box).
+              grasp-verification and hand-off models; in a scripted or hybrid grasp, where the cube has to end up
+              (between the jaws) for the gripper to close, and the line below which the jaws hide it; in Verify,
+              Handoff and Safe Stop, the gripper box, the square of the picture both of those models look at
+              (gripper_box).
 
 The state and its 'why' sentence are not drawn here: the pages show them as text next to the feeds,
 where they stay sharp (OpenCV's font blurs once the JPEG is scaled in the browser).
@@ -133,11 +134,17 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         if i == 0 and brain.state == "CHECK":
             centre = ((x1 + x2) // 2, (y1 + y2) // 2)
             cv2.arrowedLine(img, centre, (width // 2, centre[1]), ORANGE, 2, tipLength=0.15)
-    if (target := view.get("target")) is not None:  # scripted grasp: the arm moves until the cube fills this
+    if (jaws := view.get("jaws_y")) is not None:   # scripted approach: a cube lost below this line is between the jaws
+        y = int(jaws * height)
+        for x in range(0, width, 16):
+            cv2.line(img, (x, y), (min(x + 8, width), y), ORANGE, 1)
+        _label(img, "behind the jaws below here", 8, y - 6, ORANGE, 0.45)
+    if (target := view.get("target")) is not None:  # scripted/hybrid grasp: the arm moves until the cube fills this
         x, y, half = int(target[0] * width), int(target[1] * height), int(target[2] * height / 2)
         cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 2)
         cv2.drawMarker(img, (x, y), GREEN, cv2.MARKER_CROSS, 16, 2)
-        _label(img, "the cube goes here, then the gripper closes", x - half, y - half - 8, GREEN, 0.45)
+        _label(img, view.get("target_label", "the cube goes here, then the gripper closes"), x - half,
+               y - half - 8, GREEN, 0.45)
     if brain.state in WRIST_FACE_STATES:   # faces on the wrist camera (by pixel), named after the base camera's
         target = brain.request.target.id if brain.request.target is not None else None
         for face in brain.wrist_faces.visible():

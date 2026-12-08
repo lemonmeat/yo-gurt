@@ -169,6 +169,102 @@ def test_check_sweeps_from_where_it_starts_and_looks_at_each_frame_once(monkeypa
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("uses_cube", [False, True])
+def test_hybrid_grasp_approaches_by_script_then_hands_over_to_the_policy(monkeypatch, uses_cube):
+    """grasp.mode hybrid: the scripted approach steers towards the detector's box until the cube has grown
+    handoff_at of the way to its grasp size, then the ACT policy runs, with grasp.hybrid's step schedule. A policy
+    that takes the detector's output gets the approach's looks as its history, not an empty one at the handover."""
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.wrist = TickingCamera()
+        brain.cfg.grasp.update(mode="hybrid")
+        brain.cfg.grasp.hybrid.update(handoff_at=0.5, duration_s=0.3, n_action_steps=[30])
+        brain.cfg.grasp.script.update(settle_s=0.0)
+        grasp_looks, moves = [], []
+
+        class Detector:  # the cup straight ahead; once grasping, it looks bigger every time (the gripper closes in)
+            def detect(self, frame, min_score):
+                size = 36 + 9 * len(grasp_looks) if brain.state == "GRASP" else 36   # 0.10, 0.125, ... of 360 px
+                if brain.state == "GRASP":
+                    grasp_looks.append(dict(brain.arm.pos))
+                return [vision.Detection((320 - size / 2, 180 - size / 2, 320 + size / 2, 180 + size / 2), 0.9,
+                                         "yogurt")]
+
+        class Policy:
+            chunk, replans, steps, resets, noted = 100, 1, 30, 0, []
+
+            def reset(self, survey, steps=None):
+                self.schedule, self.looks_before, self.resets = steps, len(grasp_looks), self.resets + 1
+
+            def note_cube(self, box, shape):
+                self.noted.append(box)
+
+            def act(self, frame, joints):
+                moves.append(joints)
+                return {**joints, "gripper": 0.0}
+
+        brain.detector, brain.policy = Detector(), Policy()
+        brain.policy.uses_cube = uses_cube
+        brain._approach_box = ((0, 0, 1, 1), (360, 640))   # what an earlier attempt ended with: must not be noted
+        runner = asyncio.ensure_future(brain.run())
+        brain.go("IDLE")
+        await reach(brain, "IDLE")
+        brain.signal("command", "give me the yogurt")
+        await reach(brain, "GRASP")
+        await reach(brain, "VERIFY")
+        assert brain.policy.schedule == [30] and brain.policy.resets == 1
+        if uses_cube:   # reset before the approach, then one history row per control step of it
+            assert brain.policy.looks_before == 0 and brain.policy.noted[0] is not None
+            assert (0, 0, 1, 1) not in brain.policy.noted, "a box from the last attempt went into the history"
+        else:   # sizes 0.10 (start), 0.125, 0.15, 0.175, 0.20: 0.20 is past half way to 0.28: the 5th look hands over
+            assert brain.policy.looks_before == 5 and not brain.policy.noted
+        assert moves, "the ACT policy never ran"
+        survey_reach = fsm.kinematics.plane(grasp_looks[0])[0]
+        assert fsm.kinematics.plane(moves[0])[0] > survey_reach + 0.01, "the approach did not move the gripper in"
+        assert any("handing over to the ACT policy" in e["message"] for e in brain.events), list(brain.events)[:5]
+        runner.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch):
+    """As the jaws come in front of the cube the detector's score falls (0.25 here, under check.confidence), then it
+    sees nothing. The approach keeps following the weak box near where the cube was, and once the cube has gone
+    behind the jaws (its box past jaws_y), losing it means it is between them: close, not look for it again."""
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.wrist = TickingCamera()
+        brain.cfg.grasp.script.update(settle_s=0.0, jaws_y=0.85, track_confidence=0.2)
+        looks = []
+
+        class Detector:
+            def detect(self, frame, min_score):
+                if brain.state != "GRASP":   # Check: the cup straight ahead
+                    return [vision.Detection((300, 160, 340, 220), 0.9, "yogurt")]
+                n = len(looks)
+                looks.append(min_score)
+                x, y, size = 0.45 * 640, (0.57 + 0.04 * n) * 360, (0.12 + 0.015 * n) * 360   # down and nearer
+                bottom = (y + size / 2) / 360
+                score = 0.9 if bottom < 0.85 else 0.25 if bottom < 0.9 else 0.0
+                box = (x - size / 2, y - size / 2, x + size / 2, y + size / 2)
+                return [vision.Detection(box, score, "yogurt")] if score >= min_score else []
+
+        brain.detector = Detector()
+        runner = asyncio.ensure_future(brain.run())
+        brain.go("IDLE")
+        await reach(brain, "IDLE")
+        brain.signal("command", "give me the yogurt")
+        await reach(brain, "GRASP")
+        while brain.state == "GRASP":
+            await asyncio.sleep(0.02)
+        assert brain.state == "VERIFY", [e["message"] for e in brain.events][:4]
+        assert looks[0] == brain.cfg.check.confidence and min(looks) == 0.2   # weak boxes only once following
+        assert any("behind the jaws" in e["message"] for e in brain.events)
+        runner.cancel()
+
+    asyncio.run(scenario())
+
+
 def test_full_request_then_safe_stop_and_kill(monkeypatch):
     async def scenario():
         brain = make_brain(monkeypatch)

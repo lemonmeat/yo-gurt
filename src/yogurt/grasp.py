@@ -1,4 +1,4 @@
-"""The grasp, one of two ways (grasp.mode in config/robot.yaml):
+"""The grasp, one of three ways (grasp.mode in config/robot.yaml):
 
 act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstrations. Input is exactly what
           the demonstrations recorded (the wrist picture and the six joint positions); output is the next joint
@@ -6,6 +6,8 @@ act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstr
           dataset recorded outside the Lab (e.g. with `lerobot-record`, camera "Wrist" at 640x480) runs too.
 scripted  servo_step(): no learned model. Look at the wrist camera, make one small move that brings the cube
           towards where it sits between the jaws when they close, look again (Brain._scripted_grasp).
+hybrid    both, one after the other: servo_step() brings the gripper close to the cube wherever it stands, then
+          the ACT policy takes over for the last part, which looks alike for every cube position (grasp.hybrid).
 
 The arm's own safety limits apply to whatever either of them sends.
 """
@@ -166,6 +168,14 @@ def wrist_image(frame: np.ndarray, width: int, height: int) -> np.ndarray:
     return cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
 
 
+def step_schedule(steps, chunk: int, name: str) -> list[int]:
+    """A step count or list of them (grasp.n_action_steps) as a list, each checked against the policy's chunk."""
+    schedule = [int(s) for s in (steps if isinstance(steps, list) else [steps])]
+    if not schedule or not all(1 <= s <= chunk for s in schedule):
+        raise ValueError(f"{name} is {steps}: each value must be between 1 and the policy's chunk_size {chunk}")
+    return schedule
+
+
 class GraspPolicy:
     def __init__(self, folder: Path, cfg, detect=None):
         """detect(bgr) -> the cube's box (x1, y1, x2, y2) in that picture, or None: needed by a policy that takes
@@ -181,12 +191,9 @@ class GraspPolicy:
         # whole chunk): the rest of each predicted chunk is thrown away. A list shrinks the step count with
         # each re-plan (long open-loop moves while far away, more frequent looks near the cup); its last
         # value repeats for every later chunk.
-        steps = cfg.grasp.n_action_steps
-        self.schedule = [int(s) for s in (steps if isinstance(steps, list) else [steps])]
-        chunk = self.policy.config.chunk_size
-        if not self.schedule or not all(1 <= s <= chunk for s in self.schedule):
-            raise ValueError(f"grasp.n_action_steps is {steps}: each value must be between 1 and the policy's "
-                             f"chunk_size {chunk}")
+        self.chunk = self.policy.config.chunk_size
+        self.default_schedule = self.schedule = step_schedule(cfg.grasp.n_action_steps, self.chunk,
+                                                              "grasp.n_action_steps")
         self.survey_camera = None   # set below; reset() here only clears the action queue
         self.uses_cube = CUBE in self.policy.config.input_features
         if self.uses_cube and detect is None:
@@ -212,9 +219,12 @@ class GraspPolicy:
         _, self.image_height, self.image_width = feature.shape   # channels first
         self.survey = None
 
-    def reset(self, survey: np.ndarray | None = None) -> None:
+    def reset(self, survey: np.ndarray | None = None, steps=None) -> None:
         """Call before each grasp attempt: forget the previous attempt's planned actions and restart the
-        step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it."""
+        step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it.
+        steps: a step schedule for this attempt instead of grasp.n_action_steps (grasp.hybrid.n_action_steps)."""
+        self.schedule = (self.default_schedule if steps is None
+                         else step_schedule(steps, self.chunk, "grasp.hybrid.n_action_steps"))
         # LeRobot sizes the action queue from n_action_steps on reset: size it for the largest step count.
         self.policy.config.n_action_steps = max(self.schedule)
         self.policy.reset()
@@ -226,6 +236,20 @@ class GraspPolicy:
             if survey is None:
                 raise ValueError("this grasp policy also takes the survey picture: pass reset() the first frame")
             self.survey = wrist_image(survey, self.image_width, self.image_height)
+
+    def note_cube(self, box, frame_shape) -> None:
+        """One control step's detection made elsewhere (the hybrid grasp's scripted approach), added to the detector
+        history (CUBE) as act() would add its own: box (x1, y1, x2, y2) in pixels of a frame of frame_shape, or None.
+        So a policy that takes over halfway has the history of the whole attempt, as in its demonstrations."""
+        if box is not None:   # into the policy's picture: wrist_image's centre crop, then its resize
+            h, w = frame_shape[:2]
+            keep_w = min(w, h * self.image_width / self.image_height)
+            keep_h = min(h, w * self.image_height / self.image_width)
+            dx, dy, scale = (w - keep_w) / 2, (h - keep_h) / 2, self.image_width / keep_w
+            x1, y1, x2, y2 = ((v - d) * scale for v, d in zip(box[:4], (dx, dy, dx, dy), strict=True))
+            box = tuple(min(max(v, 0.0), limit) for v, limit in
+                        zip((x1, y1, x2, y2), (self.image_width, self.image_height) * 2, strict=True))
+        self.cube.add(box)
 
     def act(self, frame: np.ndarray, joints: dict[str, float]) -> dict[str, float]:
         """One control step: wrist frame (BGR, as the camera gives it) + joint positions -> joint targets."""

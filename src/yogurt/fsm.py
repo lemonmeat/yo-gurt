@@ -27,7 +27,7 @@ from . import audio, config, dart, infer, kinematics, lab, vision
 from .arm import BODY, Arm, ArmError
 from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
-from .grasp import HeldRule, Look, Start, progress, servo_step
+from .grasp import HeldRule, Look, Start, progress, servo_step, step_schedule
 from .parse import Command, parse_command
 from .talk import Talker, addressed
 
@@ -38,6 +38,9 @@ def policy_name(folder: str) -> str:
     """A grasp policy folder as the UI shows it: models/act_survey/040000/pretrained_model -> act_survey/040000."""
     name = str(folder).strip("/").removeprefix("models/")
     return name.removesuffix("/pretrained_model") or name
+
+
+HYBRID = "hybrid:"   # the grasp picker's id for a policy folder used in the hybrid grasp: "hybrid:" + folder
 
 STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP",
           "KILLED"]
@@ -102,8 +105,10 @@ class Brain:
         self._recoveries = 0   # RECOVERs since the last successful attempt (the autopilot stops after 3)
         self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
         self._held_rule_fired = False
+        self._act_driving = False    # the ACT policy is sending the arm's targets (and records its own steps)
         self._cooling = False
         self._detected_stamp = 0.0   # the wrist frame _detect last looked at: each frame is looked at once
+        self._approach_box = None    # the scripted approach's latest cube box (pixels) and frame shape, or None
         self.load_models()
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
 
@@ -158,7 +163,10 @@ class Brain:
 
         def grasp_policy(folder):
             from .grasp import GraspPolicy
-            return GraspPolicy(folder, self.cfg, detect=self._cube_box if self.detector is not None else None)
+            policy = GraspPolicy(folder, self.cfg, detect=self._cube_box if self.detector is not None else None)
+            if self.cfg.grasp.mode == "hybrid":   # a bad step list should show here, not halfway through a grasp
+                step_schedule(self.cfg.grasp.hybrid.n_action_steps, policy.chunk, "grasp.hybrid.n_action_steps")
+            return policy
 
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
         # The AI HAT+ 2 takes one connection at a time. Loading the new detector while the old one still holds the
@@ -177,20 +185,25 @@ class Brain:
             if model is not None and model.gripper_box != dict(self.cfg.gripper_box):
                 trained_on = model.gripper_box or "the whole picture"
                 self.models[name] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
-        if self.cfg.grasp.mode == "act":
+        if self.cfg.grasp.mode in ("act", "hybrid"):
             self.policy = None   # let the old policy go before the new one is loaded: the Pi has little memory
             self.policy = attempt("act_grasp", grasp_policy)
             if self.policy is not None:
-                self.models["act_grasp"] = f"ready: {policy_name(paths.act_grasp)}"
+                self.models["act_grasp"] = self._policy_status(paths.act_grasp)
         elif self.cfg.grasp.mode == "scripted":
             self.policy = None
             self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
         else:
-            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act or scripted")
+            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted or hybrid")
+
+    def _policy_status(self, folder: str) -> str:
+        hybrid = " after the scripted approach (hybrid)" if self.cfg.grasp.mode == "hybrid" else ""
+        return f"ready: {policy_name(folder)}{hybrid}"
 
     def grasp_policies(self) -> dict:
         """The grasp choices for the UI: every ACT policy folder under models/ (one with LeRobot's config.json of
-        type act), plus the scripted grasp; and which one is in use."""
+        type act), on its own and after the scripted approach (hybrid), plus the scripted grasp; and which one is
+        in use."""
         found = []
         for file in sorted(config.path("models").rglob("config.json")):
             try:
@@ -203,14 +216,19 @@ class Brain:
             cameras = [k.rsplit(".", 1)[-1] for k, v in spec.get("input_features", {}).items()
                        if v.get("type") == "VISUAL"]
             found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
-        current = ("scripted" if self.cfg.grasp.mode == "scripted"
-                   else str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
-        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found],
+        hybrids = [{**p, "id": HYBRID + p["id"], "name": f"Scripted approach, then {p['name']}"} for p in found]
+        mode = self.cfg.grasp.mode
+        current = ("scripted" if mode == "scripted"
+                   else ("hybrid:" if mode == "hybrid" else "")
+                   + str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
+        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found,
+                             *hybrids],
                 "current": current, "switching": self.switching_policy}
 
     def use_grasp_policy(self, choice: str) -> None:
-        """Grasp with this policy folder (an id from grasp_policies) or "scripted" from now on. Blocks while the
-        policy loads (a few seconds): call it from a thread. Only in Idle or Safe Stop, never mid-grasp."""
+        """Grasp with this policy folder, the scripted approach then this policy ("hybrid:" + folder), or
+        "scripted" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
+        from a thread. Only in Idle or Safe Stop, never mid-grasp."""
         if self.state not in ("IDLE", "SAFE_STOP"):
             raise RuntimeError("choose the grasp model in Idle or Safe Stop")
         if self.switching_policy:
@@ -225,20 +243,30 @@ class Brain:
                 self.policy = None
                 self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
             else:
-                self.cfg.grasp["mode"] = "act"
-                self.cfg.models["act_grasp"] = choice
-                self.models["act_grasp"] = f"loading {policy_name(choice)}…"
-                from .grasp import GraspPolicy
-                self.policy = None
-                try:
-                    self.policy = GraspPolicy(config.path(choice), self.cfg,
-                                              detect=self._cube_box if self.detector is not None else None)
-                    self.models["act_grasp"] = f"ready: {policy_name(choice)}"
-                except Exception as e:
-                    log.exception("loading grasp policy %s", choice)
-                    self.models["act_grasp"] = f"error loading {policy_name(choice)}: {e}"
-                    raise
-            self.say(f"grasp model is now {'the scripted grasp' if choice == 'scripted' else policy_name(choice)}")
+                hybrid = choice.startswith(HYBRID)
+                folder = choice.removeprefix(HYBRID)
+                same = (self.policy is not None and self.cfg.grasp.mode in ("act", "hybrid")
+                        and config.path(folder) == config.path(self.cfg.models.act_grasp))
+                if hybrid:   # checked before anything changes, so a bad step list leaves the old choice in use
+                    chunk = json.loads((config.path(folder) / "config.json").read_text())["chunk_size"]
+                    step_schedule(self.cfg.grasp.hybrid.n_action_steps, chunk, "grasp.hybrid.n_action_steps")
+                self.cfg.grasp["mode"] = "hybrid" if hybrid else "act"
+                self.cfg.models["act_grasp"] = folder
+                if not same:   # the same policy on its own or after the approach: no reload
+                    self.models["act_grasp"] = f"loading {policy_name(folder)}…"
+                    from .grasp import GraspPolicy
+                    self.policy = None
+                    try:
+                        self.policy = GraspPolicy(config.path(folder), self.cfg,
+                                                  detect=self._cube_box if self.detector is not None else None)
+                    except Exception as e:
+                        log.exception("loading grasp policy %s", folder)
+                        self.models["act_grasp"] = f"error loading {policy_name(folder)}: {e}"
+                        raise
+                self.models["act_grasp"] = self._policy_status(folder)
+            self.say("grasp model is now " + ("the scripted grasp" if choice == "scripted" else
+                                              f"the scripted approach, then {policy_name(choice.removeprefix(HYBRID))}"
+                                              if choice.startswith(HYBRID) else policy_name(choice)))
         finally:
             self.switching_policy = False
 
@@ -628,8 +656,9 @@ class Brain:
         found = self.detector.detect(bgr, self.cfg.check.confidence)
         return found[0].box if found else None
 
-    async def _detect(self) -> list[vision.Detection]:
-        """Yogurt cups in the next wrist frame not looked at yet, best first. Waiting for a new frame (up to 0.2 s)
+    async def _detect(self, min_score: float | None = None) -> list[vision.Detection]:
+        """Yogurt cups in the next wrist frame not looked at yet, best first, scoring at least min_score
+        (default check.confidence). Waiting for a new frame (up to 0.2 s)
         instead of taking whatever is newest means every camera frame is looked at once, as fast as the camera
         delivers them (30 a second) when the detector keeps up, as on the AI HAT+ 2; and consecutive detections
         are separate pictures, not the same one looked at again."""
@@ -643,7 +672,8 @@ class Brain:
         if frame is None:
             return []
         self._detected_stamp = stamp
-        found = await asyncio.to_thread(self.detector.detect, frame, self.cfg.check.confidence)
+        found = await asyncio.to_thread(self.detector.detect, frame,
+                                        self.cfg.check.confidence if min_score is None else min_score)
         self.view["detections"] = [(d.box, d.score, d.label) for d in found]
         self.view["height"], self.view["width"] = frame.shape[:2]
         return found
@@ -773,13 +803,14 @@ class Brain:
         ap, cfg = self.autopilot, self.cfg.grasp
         if not ap.enabled or self.session.open or (cfg.mode != "scripted" and self.policy is None):
             return await self._grasp_inner()
-        name = "scripted" if cfg.mode == "scripted" else policy_name(self.cfg.models.act_grasp)
+        name = ("scripted" if cfg.mode == "scripted" else ("hybrid+" if cfg.mode == "hybrid" else "")
+                + policy_name(self.cfg.models.act_grasp))
         self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
         self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
         self._held_rule_fired = False
         if (first := self.wrist.read()) is not None:
             rec.survey(first)
-        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode == "scripted" else None
+        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in ("scripted", "hybrid") else None
         try:
             following = await self._grasp_inner()
         except BaseException as e:
@@ -797,10 +828,11 @@ class Brain:
         return following
 
     async def _record_steps(self, rec: AttemptRecorder) -> None:
-        """The scripted grasp has no control steps of its own: sample it at grasp.fps."""
+        """The scripted grasp has no control steps of its own: sample it at grasp.fps (in a hybrid grasp, until the
+        ACT policy takes over and records its own steps)."""
         period = 1.0 / self.cfg.grasp.fps
         while True:
-            if (frame := self.wrist.read()) is not None:
+            if not self._act_driving and (frame := self.wrist.read()) is not None:
                 rec.add(frame, dict(self.arm.pos), dict(self.arm.target))
             await asyncio.sleep(period)
 
@@ -872,40 +904,108 @@ class Brain:
         survey = self.wrist.read()   # the frame Check ended on: a two-camera policy keeps it as its survey picture
         if survey is None:
             raise RuntimeError("no wrist camera picture at the start of the grasp")
-        self.policy.reset(survey)
+        if cfg.mode == "hybrid":
+            return await self._hybrid_grasp(survey)
+        return await self._act_grasp(survey, None, cfg.duration_s)
+
+    async def _act_grasp(self, survey: np.ndarray, steps, duration_s: float, after: str = "",
+                         fresh: bool = True) -> str:
+        """Run the ACT policy for up to duration_s, or until the gripper holds the cube (HeldRule) or the operator
+        presses Grasp done. steps: its step schedule (None: grasp.n_action_steps); after: for the status line;
+        fresh=False: the policy was reset already (its detector history holds the attempt so far)."""
+        if fresh:
+            self.policy.reset(survey, steps)
         held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
-        period, started = 1.0 / cfg.fps, time.monotonic()
-        while (elapsed := time.monotonic() - started) < cfg.duration_s and not self.take("grasped"):
-            tick = time.monotonic()
-            frame = self.wrist.read()
-            if frame is None:
-                raise RuntimeError("wrist camera stopped during the grasp")
-            joints = dict(self.arm.pos)
-            action = await asyncio.to_thread(self.policy.act, frame, joints)
-            self.arm.set_target(action, self.cfg.arm.max_speed_dps)
-            if self.recorder is not None:
-                self.recorder.add(frame, joints, self.arm.target)
-            self._watch_gripper(action["gripper"])
-            if held.add(self.arm.pos["gripper"], action["gripper"]):
-                self._held_rule_fired = True
-                self.say(f"the gripper has the cube (stopped at {self.arm.pos['gripper']:.0f}% while still "
-                         f"closing): grasp done after {elapsed:.1f} s")
-                break
-            self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
-                           f"{elapsed:.0f}/{cfg.duration_s} s, chunk {self.policy.replans} runs "
-                           f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
-            await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
+        period, started = 1.0 / self.cfg.grasp.fps, time.monotonic()
+        self._act_driving = True
+        try:
+            while (elapsed := time.monotonic() - started) < duration_s and not self.take("grasped"):
+                tick = time.monotonic()
+                frame = self.wrist.read()
+                if frame is None:
+                    raise RuntimeError("wrist camera stopped during the grasp")
+                joints = dict(self.arm.pos)
+                action = await asyncio.to_thread(self.policy.act, frame, joints)
+                self.arm.set_target(action, self.cfg.arm.max_speed_dps)
+                if self.recorder is not None:
+                    self.recorder.add(frame, joints, self.arm.target)
+                self._watch_gripper(action["gripper"])
+                if held.add(self.arm.pos["gripper"], action["gripper"]):
+                    self._held_rule_fired = True
+                    self.say(f"the gripper has the cube (stopped at {self.arm.pos['gripper']:.0f}% while still "
+                             f"closing): grasp done after {elapsed:.1f} s{after and ' of ACT'}")
+                    break
+                self.detail = (f"ACT policy is grasping{after} (attempt {self.request.attempts}, "
+                               f"{elapsed:.0f}/{duration_s} s, chunk {self.policy.replans} runs "
+                               f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
+                await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
+        finally:
+            self._act_driving = False
         self.arm.hold()
         return "VERIFY"
 
-    async def _look(self) -> Look | None:
-        """The cube in the newest wrist frame, as fractions of the picture, or None if it is not seen."""
-        found = await self._detect()
+    async def _hybrid_grasp(self, survey: np.ndarray) -> str:
+        """Grasp with grasp.mode: hybrid. The scripted approach (as _scripted_grasp) steers the gripper towards the
+        cube's box, from wherever Check found it, until the cube has grown grasp.hybrid.handoff_at of the way to its
+        grasp size; then the ACT policy does the rest, from a view of the cube like the ones it learned on.
+        survey: the frame Check ended on, which a two-camera policy takes as its survey picture, as in training."""
+        h, s = self.cfg.grasp.hybrid, self.cfg.grasp.script
+        self.view["target"] = (s.target.x, s.target.y, s.target.size)
+        self.view["target_label"] = f"ACT takes over {h.handoff_at * 100:.0f}% of the way to this size"
+        feeder = None
+        if self.policy.uses_cube:
+            # The policy's detector history starts with the attempt, as in its demonstrations, not at the handover
+            # (which comes about where the jaws start hiding the cube): the approach's looks, one row per step.
+            self.policy.reset(survey, h.n_action_steps)
+            # Until the approach's first look (after the gripper opens): the cube in the frame Check ended on, not
+            # the box the last attempt ended with.
+            box = await asyncio.to_thread(self._cube_box, survey)
+            self._approach_box = None if box is None else (box, survey.shape[:2])
+            feeder = asyncio.ensure_future(self._feed_cube_history())
+        try:
+            outcome = await self._approach(h.handoff_at)
+        finally:
+            if feeder is not None:
+                feeder.cancel()
+        if outcome == "operator":   # Grasp done: the operator says the jaws are around it already
+            return await self._close_and_lift(by_operator=True)
+        if outcome not in ("handoff", "close"):
+            return outcome          # the next state: the cube was lost, or out of reach
+        for key in ("target", "target_label", "jaws_y", "detections"):   # the policy drives now: no steering marks
+            self.view.pop(key, None)
+        return await self._act_grasp(survey, h.n_action_steps, h.duration_s, " after the scripted approach",
+                                     fresh=not self.policy.uses_cube)
+
+    async def _feed_cube_history(self) -> None:
+        """While the scripted approach drives: one detector-history row per control step (grasp.fps), the box of
+        the approach's latest look (None when it missed), as the policy's own steps reuse the last detection."""
+        period = 1.0 / self.cfg.grasp.fps
+        while True:
+            box, shape = self._approach_box or (None, None)
+            self.policy.note_cube(box, shape)
+            await asyncio.sleep(period)
+
+    async def _look(self, last: Look | None = None) -> Look | None:
+        """The cube in the newest wrist frame, as fractions of the picture, or None if it is not seen. A new cube
+        must score check.confidence; the one the approach already follows (last) only grasp.script.track_confidence,
+        if it is within track_jump of where it was: as the jaws come in front of it, the detector's score falls
+        while its box stays right. Keeps the box in self._approach_box, for a policy's detector history."""
+        s = self.cfg.grasp.script
+        found = await self._detect(None if last is None else s.track_confidence)
+        self._approach_box = None
         if not found:
             return None
-        x1, y1, x2, y2 = found[0].box
         width, height = self.view["width"], self.view["height"]
-        return Look((x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (y2 - y1) / height)
+        seen = [(d, Look((d.box[0] + d.box[2]) / 2 / width, (d.box[1] + d.box[3]) / 2 / height,
+                         (d.box[3] - d.box[1]) / height)) for d in found]
+        if last is not None:   # the nearest to where it was, if near enough
+            seen = sorted((p for p in seen if np.hypot(p[1].x - last.x, p[1].y - last.y) <= s.track_jump),
+                          key=lambda p: np.hypot(p[1].x - last.x, p[1].y - last.y))
+        if not seen:
+            return None
+        detection, look = seen[0]
+        self._approach_box = (detection.box, (height, width))
+        return look
 
     async def _step_to(self, pose: dict[str, float], speed: float) -> None:
         """A small steering move: like Arm.goto, but ending a little short (the arm sagging under its own weight)
@@ -921,46 +1021,72 @@ class Brain:
                 return
 
     async def _scripted_grasp(self) -> str:
-        """Grasp with no learned model (grasp.mode: scripted). Starting where Check left the arm (survey pose, cube
-        centred), open the gripper, then look and make one small move at a time (grasp.servo_step) until the cube
-        sits in the wrist picture where it sits between the jaws (grasp.script.target). Then close and lift."""
-        s, attempt = self.cfg.grasp.script, self.request.attempts
+        """Grasp with no learned model (grasp.mode: scripted): the approach (_approach), then close and lift."""
+        s = self.cfg.grasp.script
         self.view["target"] = (s.target.x, s.target.y, s.target.size)
+        outcome = await self._approach()
+        if outcome not in ("close", "operator"):
+            return outcome
+        return await self._close_and_lift(by_operator=outcome == "operator")
+
+    async def _approach(self, handoff_at: float | None = None) -> str:
+        """The scripted approach. Starting where Check left the arm (survey pose, cube centred), open the gripper,
+        then look and make one small move at a time (grasp.servo_step) until the cube sits in the wrist picture
+        where it sits between the jaws (grasp.script.target). Returns "close" then, "operator" if the operator
+        pressed Grasp done, "handoff" once the cube has grown handoff_at of the way to its grasp size (a hybrid
+        grasp; None: never), or the next state if it has to give up."""
+        s, attempt = self.cfg.grasp.script, self.request.attempts
         await self.arm.goto({"gripper": s.open_pct})
-        start, misses, grown, by_operator = None, 0, 0.0, False
+        start, last, misses, grown = None, None, 0, 0.0
+        self.view["jaws_y"] = s.jaws_y
         for step in range(1, s.max_steps + 1):
             if self.take("grasped"):
                 self.say("operator says the gripper is around the cube")
-                by_operator = True
-                break
+                return "operator"
             await asyncio.sleep(s.settle_s)  # let the arm and the picture settle after the last move
-            look = await self._look()
+            look = await self._look(last)
             if look is None:
                 misses += 1
-                if misses >= 4 and grown >= s.fine_after:  # it vanished right by the jaws: most likely between them
-                    self.say(f"lost sight of the cube {grown * 100:.0f}% of the way in - it is probably between "
-                             "the jaws: closing")
-                    break
-                if misses >= 4:
-                    self.say("lost sight of the cube on the way in - looking for it again")
-                    return "CHECK"
-                continue
-            misses = 0
+                if misses < 4:
+                    continue
+                # Vanished right by the jaws (gone behind them, or grown most of the way): most likely between them.
+                behind = last is not None and last.y + last.size / 2 >= s.jaws_y
+                if behind or grown >= s.fine_after:
+                    where = (f"its box reached {(last.y + last.size / 2) * 100:.0f}% down the picture, behind the jaws"
+                             if behind else f"{grown * 100:.0f}% of the way in")
+                    self.say(f"lost sight of the cube ({where}) - it is probably between the jaws: "
+                             + ("closing" if handoff_at is None else "handing over to the ACT policy"))
+                    return "close"
+                self.say("lost sight of the cube on the way in - looking for it again")
+                return "CHECK"
+            misses, last = 0, look
             start = start or Start(look, *kinematics.plane(self.arm.pos)[1:])
             grown = progress(look, start, s.target)
+            if handoff_at is not None and grown >= handoff_at:
+                reach, height, pitch = kinematics.plane(self.arm.pos)
+                self.say(f"the cube has grown {grown * 100:.0f}% of the way to its grasp size after {step - 1} "
+                         f"step(s) (gripper {reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down) "
+                         "- handing over to the ACT policy")
+                return "handoff"
             try:
                 pose, why = servo_step(self.arm.pos, look, start, s, self.cfg.check.pan_sign,
                                        self.cfg.cameras.wrist.hfov_deg)
             except ValueError as e:
                 return self._give_up(f"{e} - move the cube closer")
-            self.detail = f"Scripted grasp (attempt {attempt}), step {step} of at most {s.max_steps}: {why}."
+            phase = "Scripted grasp" if handoff_at is None else "Scripted approach (then ACT)"
+            self.detail = f"{phase} (attempt {attempt}), step {step} of at most {s.max_steps}: {why}."
             if pose is None:
-                self.say(f"{why} after {step} step(s) - closing the gripper")
-                break
+                self.say(f"{why} after {step} step(s) - " + ("closing the gripper" if handoff_at is None
+                                                             else "handing over to the ACT policy"))
+                return "close"
             await self._step_to(pose, s.speed_dps)
-        else:
-            self.say(f"the cube was not between the jaws after {s.max_steps} steps - looking for it again")
-            return "CHECK"
+        self.say(f"the cube was not {'between the jaws' if handoff_at is None else 'near enough to hand over'} "
+                 f"after {s.max_steps} steps - looking for it again")
+        return "CHECK"
+
+    async def _close_and_lift(self, by_operator: bool) -> str:
+        """The end of the scripted grasp: push the open jaws on around the cube, close them, lift."""
+        s = self.cfg.grasp.script
         reach, height, pitch = kinematics.plane(self.arm.pos)
         down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
         # ... and, when the camera lined the cube up, at least down to the height demonstrations close at (5-7 cm): at
