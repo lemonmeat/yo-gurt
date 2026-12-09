@@ -37,8 +37,8 @@
     "gripper": {
         "id": 6,
         "drive_mode": 0,
-        "homing_offset": 1402,
-        "range_min": 1592,
-        "range_max": 3098
+        "homing_offset": 1942,
+        "range_min": 1502,
+        "range_max": 2971
     }
 }
