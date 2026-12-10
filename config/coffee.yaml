@@ -1,0 +1,10 @@
+# The coffee maker with nothing learned yet: scripted side grasp, scripted pour (robot.yaml's defaults), so the
+# whole drink runs while grasp and pour demonstrations are being recorded. On gurt:
+#   ~/yo-gurt/restart_app.sh config/coffee.yaml
+# Once policies are trained, choose the grasp model in the UI, or set pour.mode: act and models.act_pour here.
+
+grasp:
+  mode: scripted
+
+pour:
+  mode: scripted
