@@ -200,6 +200,17 @@ def make_app(cfg, brain: Brain) -> web.Application:
         await asyncio.to_thread(brain.use_grasp_policy, choice)
         return web.json_response(await asyncio.to_thread(brain.grasp_policies))
 
+    @routes.get("/api/detectors")
+    async def detectors(request):
+        return web.json_response(await asyncio.to_thread(brain.detectors))
+
+    @routes.post("/api/detector")
+    async def detector(request):
+        """Find the yogurt with another detector file from now on (until a restart): Idle or Safe Stop only."""
+        choice = (await request.json())["id"]
+        await asyncio.to_thread(brain.use_detector, choice)
+        return web.json_response(await asyncio.to_thread(brain.detectors))
+
     @routes.post("/api/models/reload")
     async def reload_models(request):
         teaching_only()

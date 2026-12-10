@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import time
 from types import SimpleNamespace
 
@@ -377,3 +378,42 @@ def test_wrist_faces_are_named_only_after_a_clearly_alike_recent_base_face():
     named = {i: f.base_id for i, f in tracker.faces.items()}
     assert named == {10: 1, 11: None, 12: None, 13: None}, named
     assert tracker.faces[10].candidates[0][0] == 1 and len(tracker.faces[10].candidates) == 2   # 3 is too old
+
+
+def test_the_yogurt_detector_can_be_switched_from_the_ui(monkeypatch, tmp_path):
+    """detectors() lists every detector file under models/ (a .hef or .onnx whose .json names a yogurt label), and
+    use_detector() loads one; one that does not load leaves the previous one in use."""
+    brain = make_brain(monkeypatch)
+    for folder, suffix, meta in (("models/old", ".onnx", {"names": ["yogurt"]}),
+                                 ("models/new", ".onnx", {"names": {"0": "yogurt"}}),
+                                 ("models/chip", ".hef", {"names": ["yogurt"]}),          # no .onnx beside it
+                                 ("models", ".onnx", {"classes": ["empty", "held"]})):    # not a detector
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        stem = "grasp_verify" if "classes" in meta else "yogurt_detector"
+        (tmp_path / folder / (stem + suffix)).write_bytes(b"model")
+        (tmp_path / folder / (stem + ".json")).write_text(json.dumps(meta))
+    monkeypatch.setattr(fsm.config, "ROOT", tmp_path)
+
+    class Model:
+        hailo, width, height = False, 640, 640
+
+        def __init__(self, path):
+            if path.suffix == ".hef":
+                raise RuntimeError("no AI HAT+ 2 here")
+            self.path, self.meta = path, json.loads(path.with_suffix(".json").read_text())
+
+    monkeypatch.setattr(fsm.infer, "load", Model)
+    listed = brain.detectors()
+    assert sorted(d["id"] for d in listed["detectors"]) == ["models/chip/yogurt_detector.hef",
+                                                           "models/new/yogurt_detector.onnx",
+                                                           "models/old/yogurt_detector.onnx"]
+    assert brain.state == "SAFE_STOP"
+    brain.use_detector("models/new/yogurt_detector.onnx")
+    assert brain.detector.model.path.parent.name == "new" and brain.models["yogurt_detector"] == "ready"
+    assert brain.detectors()["current"] == "models/new/yogurt_detector.onnx"
+    with pytest.raises(RuntimeError, match="did not load"):
+        brain.use_detector("models/chip/yogurt_detector.hef")
+    assert brain.detector.model.path.parent.name == "new", "one that does not load must not replace one that does"
+    assert brain.cfg.models.yogurt_detector == "models/new/yogurt_detector.onnx"
+    with pytest.raises(ValueError):
+        brain.use_detector("models/grasp_verify.onnx")

@@ -185,6 +185,9 @@
     <div class="ctitle mt">Grasp model <span class="sub">Idle or Safe Stop</span></div>
     <div class="row"><select class="picker" id="policy" aria-label="Grasp model" title="Which ACT checkpoint, the scripted grasp, or a checkpoint then the scripted grasp (hybrid) Grasp uses"></select>
       <span class="muted" id="policy-note" style="font-size:12px"></span></div>
+    <div class="ctitle mt">Yogurt detector <span class="sub">Idle or Safe Stop</span></div>
+    <div class="row"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart"></select>
+      <span class="muted" id="detector-note" style="font-size:12px"></span></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i s"><use href="#i-redo"/></svg>Reconnect hardware</button>
       <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button></div>
   </section>
@@ -246,7 +249,7 @@ document.querySelectorAll("[data-signal]").forEach(b => b.onclick = () =>
 $("send").onclick = () => { const v = $("command").value.trim(); if (v) post("/api/signal", {name:"command", value:v}).catch(() => {}); };
 $("command").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
 $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toast(j.error); }).catch(() => {});
-$("reload").onclick = () => post("/api/models/reload").then(loadPolicies).catch(() => {});
+$("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies(); loadDetectors(); }).catch(() => {});
 
 // ---- grasp model picker ----
 function showPolicies(p) {
@@ -264,6 +267,25 @@ $("policy").onchange = async () => {
   finally { sel.disabled = !["IDLE", "SAFE_STOP"].includes(S.state); $("policy-note").textContent = ""; }
 };
 loadPolicies();
+
+// ---- yogurt detector picker ----
+function showDetectors(d) {
+  const sel = $("detector");
+  const known = d.detectors.some(o => o.id === d.current);
+  sel.innerHTML = (known ? "" : `<option value="${esc(d.current)}">${esc(d.current)} (not found)</option>`) +
+    d.detectors.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("");
+  sel.value = d.current;
+  $("detector-note").textContent = d.switching ? "loading…" : d.status;
+}
+async function loadDetectors() { try { showDetectors(await get("/api/detectors")); } catch (e) {} }
+$("detector").onchange = async () => {
+  const sel = $("detector"), choice = sel.value;
+  sel.disabled = true; $("detector-note").textContent = "loading…";
+  try { showDetectors(await post("/api/detector", {id: choice})); }
+  catch (e) { loadDetectors(); }
+  finally { sel.disabled = !["IDLE", "SAFE_STOP"].includes(S.state); }
+};
+loadDetectors();
 $("release").onclick = () => post("/api/arm/torque", {on:false}).catch(() => {});
 $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 
@@ -283,6 +305,7 @@ function render() {
   $("kill").classList.toggle("on", st === "KILLED");
   document.querySelectorAll("[data-in]").forEach(b => b.disabled = !b.dataset.in.split(" ").includes(st));
   if ($("policy-note").textContent !== "loading…") $("policy").disabled = !["IDLE", "SAFE_STOP"].includes(st);
+  if ($("detector-note").textContent !== "loading…") $("detector").disabled = !["IDLE", "SAFE_STOP"].includes(st);
 
   const r = S.request;
   setHTML($("request"), kv([["Heard", r.heard ? "“" + esc(r.heard) + "”" : "—"],

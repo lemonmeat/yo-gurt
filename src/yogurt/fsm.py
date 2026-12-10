@@ -101,6 +101,7 @@ class Brain:
         self.cube_track = vision.CubeTrack(100)   # the Lab's live cube tracking (_track_cube)
         self.tracking = 0                         # how many tracked wrist feeds are open
         self.switching_policy = False
+        self.switching_detector = False   # use_detector is loading one
         self.autopilot = Autopilot()               # unattended grasp-and-place cycles (autopilot.py)
         self._recoveries = 0   # RECOVERs since the last successful attempt (the autopilot stops after 3)
         self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
@@ -125,56 +126,13 @@ class Brain:
         """(Re)load every model file that exists. A missing model just leaves its state to the operator."""
         paths = self.cfg.models
 
-        def attempt(name: str, build):
-            file = config.path(paths[name])
-            if file.suffix == ".hef":
-                # The AI HAT+ 2 may be absent, busy or without HailoRT: then run the .onnx beside it on the CPU.
-                if file.exists():
-                    try:
-                        model = build(file)
-                        self.models[name] = "ready, on the AI HAT+ 2"
-                        return model
-                    except Exception as e:
-                        log.exception("loading %s on the AI HAT+ 2", name)
-                        why = f"{file.name} did not run on the AI HAT+ 2: {e}"
-                else:
-                    why = f"no {file.name}"
-                onnx = file.with_suffix(".onnx")
-                if not onnx.exists():
-                    lead = f"error: {why}" if file.exists() else f"missing ({paths[name]})"
-                    self.models[name] = f"{lead}, and no {onnx.name} to fall back on"
-                    return None
-                log.warning("%s: %s, using %s on the CPU", name, why, onnx.name)
-                file, fallback = onnx, f" ({why})"
-            else:
-                fallback = ""
-            if not file.exists():
-                self.models[name] = f"missing ({paths[name]})"
-                return None
-            try:
-                model = build(file)
-                self.models[name] = f"ready, on the CPU{fallback}" if fallback else "ready"
-                return model
-            except Exception as e:
-                log.exception("loading %s", name)
-                self.models[name] = f"error: {e}{fallback}"
-                return None
-
         def grasp_policy(folder):
             from .grasp import GraspPolicy
             return GraspPolicy(folder, self.cfg, detect=self._cube_box if self.detector is not None else None)
 
+        attempt = self._load_model
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
-        # The AI HAT+ 2 takes one connection at a time. Loading the new detector while the old one still holds the
-        # chip broke both ("VDevice is released while the CIM is in use"): every Check then failed into Safe Stop
-        # until a restart. So give the chip back first.
-        if (old := getattr(self, "detector", None)) is not None and getattr(old.model, "hailo", False):
-            self.detector = None
-            try:
-                old.model.close()
-            except Exception:
-                log.exception("releasing the AI HAT+ 2 before reloading the yogurt detector")
-        self.detector = attempt("yogurt_detector", lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
+        self._load_detector()
         self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
         self.grab_model = attempt("handoff_grab", lambda f: vision.Classifier(infer.load(f)))
         for name, model in (("grasp_verify", self.verifier), ("handoff_grab", self.grab_model)):
@@ -191,6 +149,112 @@ class Brain:
             self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
         else:
             raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted or hybrid")
+
+    def _load_model(self, name: str, build):
+        """Load models[name] with build(file); its status goes in self.models[name]. A .hef the AI HAT+ 2 cannot run
+        falls back to the .onnx beside it. Returns the model, or None."""
+        paths = self.cfg.models
+        file = config.path(paths[name])
+        if file.suffix == ".hef":
+            # The AI HAT+ 2 may be absent, busy or without HailoRT: then run the .onnx beside it on the CPU.
+            if file.exists():
+                try:
+                    model = build(file)
+                    self.models[name] = "ready, on the AI HAT+ 2"
+                    return model
+                except Exception as e:
+                    log.exception("loading %s on the AI HAT+ 2", name)
+                    why = f"{file.name} did not run on the AI HAT+ 2: {e}"
+            else:
+                why = f"no {file.name}"
+            onnx = file.with_suffix(".onnx")
+            if not onnx.exists():
+                lead = f"error: {why}" if file.exists() else f"missing ({paths[name]})"
+                self.models[name] = f"{lead}, and no {onnx.name} to fall back on"
+                return None
+            log.warning("%s: %s, using %s on the CPU", name, why, onnx.name)
+            file, fallback = onnx, f" ({why})"
+        else:
+            fallback = ""
+        if not file.exists():
+            self.models[name] = f"missing ({paths[name]})"
+            return None
+        try:
+            model = build(file)
+            self.models[name] = f"ready, on the CPU{fallback}" if fallback else "ready"
+            return model
+        except Exception as e:
+            log.exception("loading %s", name)
+            self.models[name] = f"error: {e}{fallback}"
+            return None
+
+    def _load_detector(self) -> None:
+        """(Re)load models.yogurt_detector into self.detector (None if it does not load)."""
+        # The AI HAT+ 2 takes one connection at a time. Loading the new detector while the old one still holds the
+        # chip broke both ("VDevice is released while the CIM is in use"): every Check then failed into Safe Stop
+        # until a restart. So give the chip back first.
+        if (old := getattr(self, "detector", None)) is not None and getattr(old.model, "hailo", False):
+            self.detector = None
+            try:
+                old.model.close()
+            except Exception:
+                log.exception("releasing the AI HAT+ 2 before reloading the yogurt detector")
+        self.detector = self._load_model("yogurt_detector",
+                                         lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
+
+    def detectors(self) -> dict:
+        """The yogurt detector choices for the UI: every .hef (AI HAT+ 2) or .onnx (CPU) under models/ whose
+        sidecar .json names a yogurt label (a detector exported by yogurt.train.detector), newest first; and which
+        one is in use (models.yogurt_detector)."""
+        found = []
+        for file in (config.ROOT / "models").rglob("*"):
+            if file.suffix not in (".hef", ".onnx") or not file.is_file():
+                continue
+            try:
+                names = json.loads(file.with_suffix(".json").read_text()).get("names")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(names, str):   # Ultralytics' label map as text
+                labels = [label for label in YOGURT_LABELS if repr(label) in names]
+            else:
+                labels = list(names.values()) if isinstance(names, dict) else list(names or [])
+            if not set(labels) & set(YOGURT_LABELS):
+                continue
+            changed = file.stat().st_mtime
+            folder = str(file.relative_to(config.ROOT))
+            where = "AI HAT+ 2" if file.suffix == ".hef" else "CPU"
+            found.append((changed, {"id": folder, "name": f"{folder.removeprefix('models/')} "
+                                    f"({time.strftime('%b %d %H:%M', time.localtime(changed))}, {where})"}))
+        found = [d for _, d in sorted(found, key=lambda p: -p[0])]
+        current = self.cfg.models.yogurt_detector
+        current = next((d["id"] for d in found if config.path(d["id"]) == config.path(current)), current)
+        return {"detectors": found, "current": current, "switching": self.switching_detector,
+                "status": self.models.get("yogurt_detector", "")}
+
+    def use_detector(self, choice: str) -> None:
+        """Find the yogurt with this detector file (an id from detectors()) from now on, until a restart. Blocks
+        while it loads: call it from a thread. Only in Idle or Safe Stop. If it does not load, the previous one is
+        loaded again and the error raised."""
+        if self.state not in ("IDLE", "SAFE_STOP"):
+            raise RuntimeError("choose the yogurt detector in Idle or Safe Stop")
+        if self.switching_detector:
+            raise RuntimeError("a yogurt detector is already loading")
+        if choice not in {d["id"] for d in self.detectors()["detectors"]}:
+            raise ValueError(f"unknown yogurt detector {choice!r}")
+        self.switching_detector = True
+        previous = self.cfg.models.yogurt_detector
+        try:
+            self.cfg.models["yogurt_detector"] = choice
+            self.models["yogurt_detector"] = f"loading {choice}…"
+            self._load_detector()
+            if self.detector is None:
+                why = self.models["yogurt_detector"]
+                self.cfg.models["yogurt_detector"] = previous
+                self._load_detector()
+                raise RuntimeError(f"{choice} did not load ({why}): still using {previous}")
+            self.say(f"yogurt detector is now {choice} ({self.models['yogurt_detector']})")
+        finally:
+            self.switching_detector = False
 
     def _policy_status(self, folder: str) -> str:
         hybrid = ", then the scripted grasp (hybrid)" if self.cfg.grasp.mode == "hybrid" else ""
