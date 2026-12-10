@@ -191,11 +191,11 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
                 # 0.10, 0.1125, ... of 360 px; faster once the script drives (it steps in until the cube is big)
                 size = 36 + 4.5 * sum(1 for p in looks if p == "act") + 12 * sum(1 for p in looks if p != "act")
                 # ... and lower in the picture, where the approach wants it at that size (as a real cup comes)
-                y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (brain.cfg.grasp.script.target.size * 360 - 36))
-                x = 0.54 * 640 if brain.state == "GRASP" else 320   # centred by Check; in line with the jaws
+                y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (0.28 * 360 - 36))
                 if brain.state == "GRASP":
                     phases.append("act" if brain._act_driving else "script")
-                return [vision.Detection((x - size / 2, y - size / 2, x + size / 2, y + size / 2), 0.9, "yogurt")]
+                return [vision.Detection((320 - size / 2, y - size / 2, 320 + size / 2, y + size / 2), 0.9,
+                                         "yogurt")]
 
         class Policy:
             chunk, replans, steps, resets, uses_cube = 100, 1, 30, 0, False

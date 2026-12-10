@@ -1099,7 +1099,7 @@ class Brain:
         """Grasp with no learned model (grasp.mode: scripted, or after the ACT policy in a hybrid grasp): the
         approach (_approach), then close and lift. last: where the cube was last seen, to go on following it."""
         s = self.cfg.grasp.script
-        self.view["target"] = (s.target.x, s.target.y, s.target.size, s.tolerance)
+        self.view["target"] = (s.target.x, s.target.y, s.target.size)
         outcome = await self._approach(last, phase)
         if outcome not in ("close", "operator"):
             return outcome

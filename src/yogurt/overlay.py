@@ -141,13 +141,9 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         _label(img, "behind the jaws below here", 8, y - 6, ORANGE, 0.45)
     if (target := view.get("target")) is not None:  # scripted/hybrid grasp: the arm moves until the cube fills this
         x, y, half = int(target[0] * width), int(target[1] * height), int(target[2] * height / 2)
-        cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 1)
+        cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 2)
         cv2.drawMarker(img, (x, y), GREEN, cv2.MARKER_CROSS, 16, 2)
-        # The box the cube's box must fit in before the gripper closes: its centre and size within the tolerance.
-        tol = target[3] if len(target) > 3 else 0.0
-        ox, oy = int(tol * width + (target[2] + tol) * height / 2), int(tol * height + (target[2] + tol) * height / 2)
-        cv2.rectangle(img, (x - ox, y - oy), (x + ox, y + oy), GREEN, 2)
-        _label(img, "the cube fits in here, then the gripper closes", x - ox, y - oy - 8, GREEN, 0.45)
+        _label(img, "the cube goes here, then the gripper closes", x - half, y - half - 8, GREEN, 0.45)
     if brain.state in WRIST_FACE_STATES:   # faces on the wrist camera (by pixel), named after the base camera's
         target = brain.request.target.id if brain.request.target is not None else None
         for face in brain.wrist_faces.visible():
