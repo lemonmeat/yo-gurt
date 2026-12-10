@@ -92,6 +92,11 @@ grasp:
   image_height: 360
   mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model.
                           # hybrid: the ACT policy reaches for the cube, then grasp.script's grasp (grasp.hybrid)
+  locked_joints: []       # joints the ACT policy may not move: they stay where the grasp started, whatever it predicts
+                          # (e.g. [shoulder_pan]: the base never turns while the policy drives)
+  # More grasp models for the UI's picker: an ACT policy folder run with these joints locked (locked_joints above).
+  locked_policies:
+    - {policy: models/act_grasp/040000/pretrained_model/, joints: [shoulder_pan]}
   # Hybrid grasp: the ACT policy reaches for the cube from the survey pose, where its demonstrations start, while
   # the detector follows the cube in the wrist picture; then the scripted grasp (below) lines the cube up between
   # the jaws, closes and lifts. (The other way round, the policy was handed a pose it had never seen: 3-4 cm up at

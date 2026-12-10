@@ -1,0 +1,10 @@
+# act_grasp/040000 (as in act_grasp.yaml) with the base locked: shoulder_pan stays where Check left it while the
+# policy drives, whatever pan it predicts. Also in the UI's grasp picker ("act_grasp/040000, shoulder_pan locked").
+#   uv run yogurt pi --config config/act_grasp_locked_pan.yaml     (or: ./restart_app.sh config/act_grasp_locked_pan.yaml)
+
+grasp:
+  mode: act
+  locked_joints: [shoulder_pan]
+
+models:
+  act_grasp: models/act_grasp/040000/pretrained_model/

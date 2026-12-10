@@ -41,6 +41,17 @@ def policy_name(folder: str) -> str:
 
 
 HYBRID = "hybrid:"   # the grasp picker's id for a policy folder used in the hybrid grasp: "hybrid:" + folder
+LOCKED = "locked:"   # ... and for one run with joints locked (grasp.locked_joints): "locked:shoulder_pan,...:" + folder
+
+
+def locked_id(folder: str, joints) -> str:
+    return f"{LOCKED}{','.join(joints)}:{str(folder).strip('/')}"
+
+
+def parse_locked(choice: str) -> tuple[list[str], str]:
+    """A locked_id back to (joints, folder)."""
+    joints, folder = choice.removeprefix(LOCKED).split(":", 1)
+    return joints.split(","), folder
 
 STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP",
           "KILLED"]
@@ -257,13 +268,20 @@ class Brain:
             self.switching_detector = False
 
     def _policy_status(self, folder: str) -> str:
-        hybrid = ", then the scripted grasp (hybrid)" if self.cfg.grasp.mode == "hybrid" else ""
-        return f"ready: {policy_name(folder)}{hybrid}"
+        return f"ready: {self._grasp_name(folder)}{' (hybrid)' if self.cfg.grasp.mode == 'hybrid' else ''}"
+
+    def _grasp_name(self, folder: str) -> str:
+        """The grasp model in use with this policy folder, as the operator reads it."""
+        g = self.cfg.grasp
+        if g.mode == "scripted":
+            return "the scripted grasp"
+        locked = f", {' and '.join(g.locked_joints)} locked" if g.get("locked_joints") else ""
+        return f"{policy_name(folder)}{locked}{', then the scripted grasp' if g.mode == 'hybrid' else ''}"
 
     def grasp_policies(self) -> dict:
         """The grasp choices for the UI: every ACT policy folder under models/ (one with LeRobot's config.json of
-        type act), on its own and followed by the scripted grasp (hybrid), plus the scripted grasp; and which one is
-        in use."""
+        type act), on its own and followed by the scripted grasp (hybrid), each of grasp.locked_policies (a folder
+        run with some joints locked), plus the scripted grasp; and which one is in use."""
         found = []
         for file in sorted(config.path("models").rglob("config.json")):
             try:
@@ -277,18 +295,29 @@ class Brain:
                        if v.get("type") == "VISUAL"]
             found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
         hybrids = [{**p, "id": HYBRID + p["id"], "name": f"{p['name']}, then the scripted grasp"} for p in found]
-        mode = self.cfg.grasp.mode
-        current = ("scripted" if mode == "scripted"
-                   else ("hybrid:" if mode == "hybrid" else "")
-                   + str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
+        g = self.cfg.grasp
+        folder = str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT))
+        locked_now = list(g.get("locked_joints") or [])
+        wanted = [(str(config.path(e["policy"]).relative_to(config.ROOT)), list(e["joints"]))
+                  for e in g.get("locked_policies") or []]
+        if g.mode == "act" and locked_now:
+            wanted.append((folder, locked_now))   # started that way (a config overlay): show it even if not listed
+        by_folder, locked = {p["id"]: p for p in found}, []
+        for where, joints in wanted:
+            if where in by_folder and locked_id(where, joints) not in (p["id"] for p in locked):
+                locked.append({**by_folder[where], "id": locked_id(where, joints),
+                               "name": f"{policy_name(where)}, {' and '.join(joints)} locked"})
+        current = ("scripted" if g.mode == "scripted"
+                   else locked_id(folder, locked_now) if g.mode == "act" and locked_now
+                   else ("hybrid:" if g.mode == "hybrid" else "") + folder)
         return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found,
-                             *hybrids],
+                             *hybrids, *locked],
                 "current": current, "switching": self.switching_policy}
 
     def use_grasp_policy(self, choice: str) -> None:
-        """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), or
-        "scripted" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
-        from a thread. Only in Idle or Safe Stop, never mid-grasp."""
+        """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), this policy with
+        some joints locked (locked_id), or "scripted" from now on (an id from grasp_policies). Blocks while the
+        policy loads (a few seconds): call it from a thread. Only in Idle or Safe Stop, never mid-grasp."""
         if self.state not in ("IDLE", "SAFE_STOP"):
             raise RuntimeError("choose the grasp model in Idle or Safe Stop")
         if self.switching_policy:
@@ -300,16 +329,19 @@ class Brain:
         try:
             if choice == "scripted":
                 self.cfg.grasp["mode"] = "scripted"
+                self.cfg.grasp["locked_joints"] = []
                 self.policy = None
                 self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
             else:
                 hybrid = choice.startswith(HYBRID)
-                folder = choice.removeprefix(HYBRID)
+                joints, folder = (parse_locked(choice) if choice.startswith(LOCKED)
+                                  else ([], choice.removeprefix(HYBRID)))
                 same = (self.policy is not None and self.cfg.grasp.mode in ("act", "hybrid")
                         and config.path(folder) == config.path(self.cfg.models.act_grasp))
                 self.cfg.grasp["mode"] = "hybrid" if hybrid else "act"
+                self.cfg.grasp["locked_joints"] = joints
                 self.cfg.models["act_grasp"] = folder
-                if not same:   # the same policy on its own or after the approach: no reload
+                if not same:   # the same policy on its own, locked or after the approach: no reload
                     self.models["act_grasp"] = f"loading {policy_name(folder)}…"
                     from .grasp import GraspPolicy
                     self.policy = None
@@ -321,9 +353,7 @@ class Brain:
                         self.models["act_grasp"] = f"error loading {policy_name(folder)}: {e}"
                         raise
                 self.models["act_grasp"] = self._policy_status(folder)
-            self.say("grasp model is now " + ("the scripted grasp" if choice == "scripted" else
-                                              f"{policy_name(choice.removeprefix(HYBRID))}, then the scripted grasp"
-                                              if choice.startswith(HYBRID) else policy_name(choice)))
+            self.say("grasp model is now " + self._grasp_name(self.cfg.models.act_grasp))
         finally:
             self.switching_policy = False
 
@@ -873,7 +903,8 @@ class Brain:
         if not ap.enabled or self.session.open or (cfg.mode != "scripted" and self.policy is None):
             return await self._grasp_inner()
         name = ("scripted" if cfg.mode == "scripted" else ("hybrid+" if cfg.mode == "hybrid" else "")
-                + policy_name(self.cfg.models.act_grasp))
+                + policy_name(self.cfg.models.act_grasp)
+                + "".join(f"+locked-{j}" for j in cfg.get("locked_joints") or []))
         self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
         self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
         self._held_rule_fired = False
@@ -984,8 +1015,15 @@ class Brain:
         of time hands over too: "handoff"."""
         self.policy.reset(survey)
         held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
+        # grasp.locked_joints stay where they are now, whatever the policy predicts for them (it still sees them).
+        locked = list(self.cfg.grasp.get("locked_joints") or [])
+        if not set(locked) <= set(BODY):   # the gripper must close to grasp
+            raise ValueError(f"grasp.locked_joints is {locked}: each must be one of {', '.join(BODY)}")
+        self.arm.set_target({j: self.arm.cmd[j] for j in locked})
         period, started = 1.0 / self.cfg.grasp.fps, time.monotonic()
         doing = "grasping" if handoff is None else "reaching for the cube (then the scripted grasp)"
+        if locked:
+            doing += f" with {' and '.join(locked)} locked"
         outcome = "VERIFY" if handoff is None else "handoff"
         self._act_driving = True
         try:
@@ -1001,7 +1039,7 @@ class Brain:
                     raise RuntimeError("wrist camera stopped during the grasp")
                 joints = dict(self.arm.pos)
                 action = await asyncio.to_thread(self.policy.act, frame, joints)
-                self.arm.set_target(action, self.cfg.arm.max_speed_dps)
+                self.arm.set_target({j: v for j, v in action.items() if j not in locked}, self.cfg.arm.max_speed_dps)
                 if self.recorder is not None:
                     self.recorder.add(frame, joints, self.arm.target)
                 self._watch_gripper(action["gripper"])
