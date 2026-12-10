@@ -92,6 +92,14 @@ grasp:
   image_height: 360
   mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model.
                           # hybrid: the ACT policy reaches for the cube, then grasp.script's grasp (grasp.hybrid)
+                          # claude: Claude on the laptop sends the joint targets, step by step (grasp.claude)
+  # Claude grasp: Claude (on the laptop: python3 tools/claude_pilot.py) sees the wrist and base pictures, the joints and
+  # the kinematics, and answers with the joints to go to next; the arm moves there, then the next step. It ends when
+  # Claude says it is done or the operator presses Grasp done. No time limit: the operator watches it.
+  claude:
+    speed_dps: 30           # how fast the arm moves to each of Claude's targets
+    settle_s: 0.3           # pause after each move before the pictures are taken
+    image_width: 800        # pictures are sent at most this wide (720p cameras)
   # Hybrid grasp: the ACT policy reaches for the cube from the survey pose, where its demonstrations start, while
   # the detector follows the cube in the wrist picture; then the scripted grasp (below) lines the cube up between
   # the jaws, closes and lifts. (The other way round, the policy was handed a pose it had never seen: 3-4 cm up at

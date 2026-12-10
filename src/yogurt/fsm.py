@@ -13,6 +13,7 @@ open only while the robot is in Check, Grasp or Safe Stop (paused); entering any
 """
 
 import asyncio
+import base64
 import json
 import logging
 import random
@@ -21,10 +22,11 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from . import audio, config, dart, infer, kinematics, lab, vision
-from .arm import BODY, Arm, ArmError
+from .arm import BODY, JOINTS, Arm, ArmError
 from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .grasp import HeldRule, Look, Start, progress, servo_step
@@ -40,6 +42,7 @@ def policy_name(folder: str) -> str:
     return name.removesuffix("/pretrained_model") or name
 
 
+CLAUDE_STATUS = "not loaded: grasp.mode is claude (Claude drives from the laptop: python3 tools/claude_pilot.py)"
 HYBRID = "hybrid:"   # the grasp picker's id for a policy folder used in the hybrid grasp: "hybrid:" + folder
 
 STATES = ["IDLE", "LISTEN", "PARSE", "CHECK", "GRASP", "VERIFY", "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP",
@@ -107,6 +110,7 @@ class Brain:
         self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
         self._held_rule_fired = False
         self._act_driving = False    # the ACT policy is sending the arm's targets (and records its own steps)
+        self.pilot_observation: dict | None = None   # the Claude grasp's current step, for the laptop's pilot
         self._cooling = False
         self._detected_stamp = 0.0   # the wrist frame _detect last looked at: each frame is looked at once
         self.load_models()
@@ -147,8 +151,11 @@ class Brain:
         elif self.cfg.grasp.mode == "scripted":
             self.policy = None
             self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
+        elif self.cfg.grasp.mode == "claude":
+            self.policy = None
+            self.models["act_grasp"] = CLAUDE_STATUS
         else:
-            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted or hybrid")
+            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted, hybrid or claude")
 
     def _load_model(self, name: str, build):
         """Load models[name] with build(file); its status goes in self.models[name]. A .hef the AI HAT+ 2 cannot run
@@ -278,15 +285,17 @@ class Brain:
             found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
         hybrids = [{**p, "id": HYBRID + p["id"], "name": f"{p['name']}, then the scripted grasp"} for p in found]
         mode = self.cfg.grasp.mode
-        current = ("scripted" if mode == "scripted"
+        current = (mode if mode in ("scripted", "claude")
                    else ("hybrid:" if mode == "hybrid" else "")
                    + str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
-        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found,
+        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]},
+                             {"id": "claude", "name": "Claude, from the laptop (tools/claude_pilot.py)",
+                              "cameras": ["wrist", "base"]}, *found,
                              *hybrids],
                 "current": current, "switching": self.switching_policy}
 
     def use_grasp_policy(self, choice: str) -> None:
-        """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), or
+        """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), "claude" or
         "scripted" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
         from a thread. Only in Idle or Safe Stop, never mid-grasp."""
         if self.state not in ("IDLE", "SAFE_STOP"):
@@ -302,6 +311,10 @@ class Brain:
                 self.cfg.grasp["mode"] = "scripted"
                 self.policy = None
                 self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
+            elif choice == "claude":
+                self.cfg.grasp["mode"] = "claude"
+                self.policy = None
+                self.models["act_grasp"] = CLAUDE_STATUS
             else:
                 hybrid = choice.startswith(HYBRID)
                 folder = choice.removeprefix(HYBRID)
@@ -322,6 +335,7 @@ class Brain:
                         raise
                 self.models["act_grasp"] = self._policy_status(folder)
             self.say("grasp model is now " + ("the scripted grasp" if choice == "scripted" else
+                                              "Claude, driven from the laptop" if choice == "claude" else
                                               f"{policy_name(choice.removeprefix(HYBRID))}, then the scripted grasp"
                                               if choice.startswith(HYBRID) else policy_name(choice)))
         finally:
@@ -870,16 +884,17 @@ class Brain:
     async def _grasp(self) -> str:
         """Grasp; under the autopilot also record the attempt (autopilot.AttemptRecorder) and ease the grip after."""
         ap, cfg = self.autopilot, self.cfg.grasp
-        if not ap.enabled or self.session.open or (cfg.mode != "scripted" and self.policy is None):
+        if not ap.enabled or self.session.open or (cfg.mode not in ("scripted", "claude") and self.policy is None):
             return await self._grasp_inner()
-        name = ("scripted" if cfg.mode == "scripted" else ("hybrid+" if cfg.mode == "hybrid" else "")
+        name = (cfg.mode if cfg.mode in ("scripted", "claude") else ("hybrid+" if cfg.mode == "hybrid" else "")
                 + policy_name(self.cfg.models.act_grasp))
         self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
         self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
         self._held_rule_fired = False
         if (first := self.wrist.read()) is not None:
             rec.survey(first)
-        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in ("scripted", "hybrid") else None
+        sampler = (asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in ("scripted", "hybrid", "claude")
+                   else None)
         try:
             following = await self._grasp_inner()
         except BaseException as e:
@@ -965,6 +980,8 @@ class Brain:
                 self.session.discard()  # never keep half an episode when the state is interrupted
         if cfg.mode == "scripted":
             return await self._scripted_grasp()
+        if cfg.mode == "claude":
+            return await self._claude_grasp()
         if self.policy is None:
             self.detail = ("No trained grasp policy (models/act_grasp). Record demonstrations and train one; "
                            "until then grasp by hand and press Grasp done.")
@@ -1101,6 +1118,85 @@ class Brain:
                 raise ArmError(self.arm.fault or "arm servos were released during a move")
             if all(abs(self.arm.pos[j] - self.arm.target[j]) < self.cfg.arm.tolerance_deg for j in pose):
                 return
+
+    async def _claude_grasp(self) -> str:
+        """Grasp with grasp.mode: claude. Claude runs on the laptop (tools/claude_pilot.py), which fetches each step
+        (pilot_observation: the joints, their limits, the kinematics, the wrist and base pictures) from
+        /api/pilot/observation and answers with the joint targets to go to next (/api/pilot/action, the signal
+        "pilot_action"). The arm moves there, the pictures settle, and the next step is published. Ends when Claude
+        says it is done, or the operator presses Grasp done: Verify. No time limit: the operator watches it."""
+        c = self.cfg.grasp.claude
+        attempt = f"{time.strftime('%Y%m%d-%H%M%S')}-{self.request.attempts}"
+        self.take("pilot_action")   # an answer left over from an earlier attempt
+        step = 0
+        try:
+            while True:
+                await asyncio.sleep(c.settle_s)   # let the arm and the pictures settle after the last move
+                self.pilot_observation = await asyncio.to_thread(self._pilot_observation, attempt, step)
+                self.detail = (f"Claude grasp (attempt {self.request.attempts}), step {step}: waiting for Claude on "
+                               "the laptop (python3 tools/claude_pilot.py)…")
+                while True:
+                    if self.take("grasped"):
+                        return "VERIFY"
+                    action = self.take("pilot_action")
+                    if action is not None and action.get("attempt") == attempt and action.get("step") == step:
+                        break
+                    await asyncio.sleep(0.05)
+                targets = {j: float(action["joints"][j]) for j in JOINTS if j in action["joints"]}
+                done = bool(action.get("done"))
+                self.say(f"Claude step {step}: " + ", ".join(f"{j} {v:.1f}" for j, v in targets.items())
+                         + (" - done" if done else ""))
+                if targets:
+                    await self._step_to(targets, c.speed_dps)
+                self._watch_gripper(self.arm.target["gripper"])
+                if done:
+                    return "VERIFY"
+                step += 1
+        finally:
+            self.pilot_observation = None
+
+    def _pilot_observation(self, attempt: str, step: int) -> dict:
+        """One step of the Claude grasp as the laptop's pilot gets it: the measured joints and their limits, where
+        that puts the gripper (kinematics.py) and how +5° on each joint would move it, both pictures (JPEG, base64)
+        and the facts about the robot the pilot tells Claude."""
+        c, joints = self.cfg.grasp.claude, dict(self.arm.pos)
+        here = kinematics.gripper(joints)
+        reach, height, pitch = kinematics.plane(joints)
+        per_5deg = {}
+        for j in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"):
+            moved = {**joints, j: joints[j] + 5.0}
+            dx, dy, dz = (kinematics.gripper(moved) - here) * 100
+            per_5deg[j] = {"x_cm": round(dx, 2), "y_cm": round(dy, 2), "z_cm": round(dz, 2),
+                           "pitch_deg": round(kinematics.plane(moved)[2] - pitch, 1)}
+
+        def picture(camera) -> str | None:
+            frame = camera.read()
+            if frame is None:
+                return None
+            h, w = frame.shape[:2]
+            if w > c.image_width:
+                frame = cv2.resize(frame, (c.image_width, round(h * c.image_width / w)), interpolation=cv2.INTER_AREA)
+            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            return base64.b64encode(jpeg.tobytes()).decode() if ok else None
+
+        s = self.cfg.grasp.script
+        return {
+            "attempt": attempt, "step": step,
+            "joints": {j: round(joints[j], 1) for j in JOINTS},
+            "limits": {j: [round(lo, 1), round(hi, 1)] for j, (lo, hi) in self.arm.limits.items()},
+            "kinematics": {"gripper_cm": {"x": round(here[0] * 100, 1), "y": round(here[1] * 100, 1),
+                                          "z": round(here[2] * 100, 1)},
+                           "reach_cm": round(reach * 100, 1), "height_cm": round(height * 100, 1),
+                           "pitch_deg": round(pitch, 1), "per_plus_5_deg": per_5deg},
+            "wrist_jpeg": picture(self.wrist), "base_jpeg": picture(self.base),
+            "context": {"wrist_hfov_deg": self.cfg.cameras.wrist.hfov_deg,
+                        "base_hfov_deg": self.cfg.cameras.base.hfov_deg,
+                        "wrist_pan_sign": self.cfg.check.pan_sign,
+                        "cube_between_jaws": {k: float(v) for k, v in s.target.items()},
+                        "cube_between_jaws_pitch_deg": float(s.pitch_deg),
+                        "min_jaw_height_cm": round(s.min_height_m * 100, 1),
+                        "speed_dps": c.speed_dps},
+        }
 
     async def _scripted_grasp(self, last: Look | None = None, phase: str = "Scripted grasp") -> str:
         """Grasp with no learned model (grasp.mode: scripted, or after the ACT policy in a hybrid grasp): the

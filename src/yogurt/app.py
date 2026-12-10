@@ -185,6 +185,29 @@ def make_app(cfg, brain: Brain) -> web.Application:
         brain.signal(body["name"], body.get("value", True))
         return web.json_response({"ok": True})
 
+    # ---- the Claude grasp's pilot on the laptop (tools/claude_pilot.py) ------------------------
+
+    @routes.get("/api/pilot/observation")
+    async def pilot_observation(request):
+        """The Claude grasp's current step (Brain._pilot_observation), once it is not ?after=<attempt>/<step> (the
+        step the pilot last answered). Waits up to 20 s for one; 204 if none comes (no Claude grasp running)."""
+        after, deadline = request.query.get("after", ""), time.monotonic() + 20
+        while time.monotonic() < deadline:
+            seen = brain.pilot_observation
+            if seen is not None and f"{seen['attempt']}/{seen['step']}" != after:
+                return web.json_response(seen)
+            await asyncio.sleep(0.1)
+        return web.Response(status=204)
+
+    @routes.post("/api/pilot/action")
+    async def pilot_action(request):
+        """Claude's answer to the current step: {"attempt", "step", "joints": {joint: degrees}, "done"}."""
+        body, seen = await request.json(), brain.pilot_observation
+        if seen is None or body.get("attempt") != seen["attempt"] or body.get("step") != seen["step"]:
+            raise RuntimeError("that step is over, or no Claude grasp is running")
+        brain.signal("pilot_action", body)
+        return web.json_response({"ok": True})
+
     @routes.post("/api/reconnect")
     async def reconnect(request):
         await asyncio.to_thread(brain.connect)

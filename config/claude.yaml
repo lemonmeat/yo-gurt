@@ -1,0 +1,7 @@
+# The Claude grasp: Claude, on the laptop, drives the arm one step at a time from the wrist and base pictures.
+# Also in the UI's grasp picker ("Claude, from the laptop"). Start the pilot on the laptop too:
+#   ./restart_app.sh config/claude.yaml            (on gurt)
+#   python3 tools/claude_pilot.py                  (on the laptop, from a checkout of this branch)
+
+grasp:
+  mode: claude
