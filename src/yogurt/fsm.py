@@ -620,6 +620,10 @@ class Brain:
 
     async def _listen(self) -> str:
         cfg, request = self.cfg.listen, self.request
+        if request.wake_at < self.entered - 1.0:
+            # Entered with the pipeline button, not woken (no wake word, no Wake press): listen from now on. Timed
+            # from the last wake instead, it gave up at once and heard nothing (2026-12-09).
+            request.wake_at, request.heard = self.entered, None
         self.talker.stop()   # somebody is talking to the robot: it stops talking (and the microphones listen again)
         voice_from = request.wake_at - audio.WAKE_WINDOW_S  # the wake phrase itself shows who is talking
         typed, speaker, voice = None, None, None
