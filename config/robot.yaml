@@ -97,20 +97,21 @@ grasp:
   # the jaws, closes and lifts. (The other way round, the policy was handed a pose it had never seen: 3-4 cm up at
   # 50° down where its demos are 13 cm up at 62°, and ignored the cup; 2026-12-09.)
   hybrid:
-    handoff_at: 0.5         # hand over once the cube has grown this far from its size at the start to its grasp
+    handoff_at: 0.35        # hand over once the cube has grown this far from its size at the start to its grasp
                             # size (grasp.progress: 0 = where Check left the arm, 1 = between the jaws), or once it
-                            # is lost behind the jaws (script.jaws_y)
+                            # is lost behind the jaws (script.jaws_y). 0.5 of the way to 0.28 handed over 9-10 cm up
+                            # at 73-76° down, demo-like; 0.35 of the way to 0.36 is the same cube size (from ~0.10)
     duration_s: 15          # the most the ACT policy drives; then the scripted grasp takes over from where it is
                             # (if the policy's gripper holds the cube before that: Verify)
   # Scripted grasp (grasp.servo_step): from the survey pose, look at the wrist camera and make one small move at a
   # time until the cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101
   # model (kinematics.py): reach and height of the point between the jaw tips, from the base.
   script:
-    target: {x: 0.54, y: 0.80, size: 0.28}  # the cube between the open jaws: box centre and height, fractions of
-                            # the wrist picture (measured on the Lab's grasp demonstrations at the moment they closed)
-    tolerance: 0.025        # lined up when x, y and size are all this near the target. Was 0.05 (the target's spread
-                            # over the demos), but then a cube looking 0.23 tall counted, and coming down steeply after
-                            # the ACT policy (73-75° down, 9 cm up) the gripper closed right above it (2026-12-09)
+    target: {x: 0.54, y: 0.80, size: 0.36}  # the cube between the open jaws: box centre and height, fractions of
+                            # the wrist picture. Measured on the Lab's demonstrations at the moment they closed: size
+                            # 0.28; but then the gripper closed too high up (2026-12-09, after the ACT policy brought it
+                            # down steeply, 73-76° at 9 cm up), so the cube has to fill more of the picture first
+    tolerance: 0.05         # lined up when x, y and size are all this near the target (the target's spread over the demos)
     pitch_deg: 65           # gripper angle below horizontal at the cube (survey pose: 34), as when target was measured
     slide_gain: 0.15        # metres slid across the pointing direction per picture-height the cube is off
     max_tip_deg: 8          # most the gripper's angle changes per step
