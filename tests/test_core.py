@@ -184,10 +184,12 @@ def test_hybrid_grasp_approaches_by_script_then_hands_over_to_the_policy(monkeyp
 
         class Detector:  # the cup straight ahead; once grasping, it looks bigger every time (the gripper closes in)
             def detect(self, frame, min_score):
-                size = 36 + 9 * len(grasp_looks) if brain.state == "GRASP" else 36   # 0.10, 0.125, ... of 360 px
+                size = 36 + 4.5 * len(grasp_looks) if brain.state == "GRASP" else 36   # 0.10, 0.1125, ... of 360 px
                 if brain.state == "GRASP":
                     grasp_looks.append(dict(brain.arm.pos))
-                return [vision.Detection((320 - size / 2, 180 - size / 2, 320 + size / 2, 180 + size / 2), 0.9,
+                # ... and lower in the picture, where the approach wants it at that size (as a real cup comes)
+                y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (0.28 * 360 - 36))
+                return [vision.Detection((320 - size / 2, y - size / 2, 320 + size / 2, y + size / 2), 0.9,
                                          "yogurt")]
 
         class Policy:
@@ -216,11 +218,13 @@ def test_hybrid_grasp_approaches_by_script_then_hands_over_to_the_policy(monkeyp
         if uses_cube:   # reset before the approach, then one history row per control step of it
             assert brain.policy.looks_before == 0 and brain.policy.noted[0] is not None
             assert (0, 0, 1, 1) not in brain.policy.noted, "a box from the last attempt went into the history"
-        else:   # sizes 0.10 (start), 0.125, 0.15, 0.175, 0.20: 0.20 is past half way to 0.28: the 5th look hands over
-            assert brain.policy.looks_before == 5 and not brain.policy.noted
+        else:   # past half way to its grasp size by the 9th look, then tilted down far enough
+            assert brain.policy.looks_before >= 9 and not brain.policy.noted
         assert moves, "the ACT policy never ran"
         survey_reach = fsm.kinematics.plane(grasp_looks[0])[0]
         assert fsm.kinematics.plane(moves[0])[0] > survey_reach + 0.01, "the approach did not move the gripper in"
+        pitch = fsm.kinematics.plane(moves[0])[2]   # come down on the cube as the demos do, not low and flat
+        assert pitch >= brain.cfg.grasp.hybrid.pitch_deg - brain.cfg.grasp.script.max_tip_deg - 1, pitch
         assert any("handing over to the ACT policy" in e["message"] for e in brain.events), list(brain.events)[:5]
         runner.cancel()
 

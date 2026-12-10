@@ -100,6 +100,13 @@ grasp:
                             # (grasp.progress: 0 = where Check left the arm, 1 = between the jaws), or once lined up
     n_action_steps: [30]    # ACT steps run from each chunk after the handover (the cube is near: look often)
     duration_s: 15          # how long the ACT policy runs after the handover before Verify
+    # The handover must look like the demonstrations at that point, or the policy does not know what to do. The
+    # script alone slides in low and flat (first tries, 2026-12-09: handed over 3-4 cm up at 50° down, and the
+    # policy ignored the cup); the demos the policy learned on (JonPizza/yogurt-grasp-act, 152 takes) come down
+    # on the cup from above: at 60% of their reach the jaw tips are 13 cm up (10% of takes under 8) at 62° down,
+    # and they close 5.5 cm up at 74° down (medians). So the approach tilts to this angle by the handover (instead
+    # of to script.pitch_deg by the close), and keeping the cube in view at that angle keeps the gripper higher.
+    pitch_deg: 70
   # Scripted grasp (grasp.servo_step): from the survey pose, look at the wrist camera and make one small move at a
   # time until the cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101
   # model (kinematics.py): reach and height of the point between the jaw tips, from the base.

@@ -102,8 +102,8 @@ def progress(look: Look, start: Start, target) -> float:
     return min(max((look.size - start.look.size) / (target.size - start.look.size), 0.0), 1.0)
 
 
-def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: int, hfov_deg: float
-               ) -> tuple[dict[str, float] | None, str]:
+def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: int, hfov_deg: float,
+               pitch_deg: float | None = None, pitch_by: float = 1.0) -> tuple[dict[str, float] | None, str]:
     """One step of the scripted approach: the next arm pose, or None when the cube sits between the jaws.
 
     The target (grasp.script.target) is where the cube sits in the wrist picture when the jaws are around it,
@@ -111,7 +111,10 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
     reaching for it, the arm closes in along the line it sees the cube along, and as the cube grows in the
     picture (from its size at the start to its target size) two things move with it, in step:
       the spot the cube should sit at  from where it was at the start down to the target
-      the gripper's angle              from where it was at the start to pitch_deg
+      the gripper's angle              from where it was at the start to pitch_deg (grasp.script.pitch_deg unless
+                                       given), reached once the cube has grown pitch_by of the way (default: at
+                                       the end; the hybrid grasp tilts sooner, to come down on the cube as the
+                                       demonstrations do)
     Each step:
       cube left/right of its spot -> turn the base towards it
       cube above/below its spot   -> slide the gripper across its pointing direction towards it
@@ -137,7 +140,8 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
     move = slide * across + advance * sight
     move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
     reach, height = reach + move[0], min(max(s.min_height_m, height + move[1]), start.height)
-    tip = start.pitch + (s.pitch_deg - start.pitch) * grown - pitch
+    final = s.pitch_deg if pitch_deg is None else pitch_deg
+    tip = start.pitch + (final - start.pitch) * min(1.0, grown / pitch_by) - pitch
     pitch += min(max(tip, -s.max_tip_deg * fine), s.max_tip_deg * fine)
     # Too far out to point that steeply down: lean the gripper flatter, as a person reaching far does.
     for flatter in range(0, 41, 5):

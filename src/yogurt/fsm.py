@@ -1034,7 +1034,8 @@ class Brain:
         then look and make one small move at a time (grasp.servo_step) until the cube sits in the wrist picture
         where it sits between the jaws (grasp.script.target). Returns "close" then, "operator" if the operator
         pressed Grasp done, "handoff" once the cube has grown handoff_at of the way to its grasp size (a hybrid
-        grasp; None: never), or the next state if it has to give up."""
+        grasp, once also tilted to within max_tip_deg of grasp.hybrid.pitch_deg; None: never), or the next state if
+        it has to give up."""
         s, attempt = self.cfg.grasp.script, self.request.attempts
         await self.arm.goto({"gripper": s.open_pct})
         start, last, misses, grown = None, None, 0, 0.0
@@ -1062,15 +1063,19 @@ class Brain:
             misses, last = 0, look
             start = start or Start(look, *kinematics.plane(self.arm.pos)[1:])
             grown = progress(look, start, s.target)
-            if handoff_at is not None and grown >= handoff_at:
-                reach, height, pitch = kinematics.plane(self.arm.pos)
+            reach, height, pitch = kinematics.plane(self.arm.pos)
+            # Hand over only once tilted down as the demonstrations are there (or once lined up: below).
+            if (handoff_at is not None and grown >= handoff_at
+                    and pitch >= self.cfg.grasp.hybrid.pitch_deg - s.max_tip_deg):
                 self.say(f"the cube has grown {grown * 100:.0f}% of the way to its grasp size after {step - 1} "
                          f"step(s) (gripper {reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down) "
                          "- handing over to the ACT policy")
                 return "handoff"
             try:
+                tilt = {} if handoff_at is None else {"pitch_deg": self.cfg.grasp.hybrid.pitch_deg,
+                                                      "pitch_by": handoff_at}
                 pose, why = servo_step(self.arm.pos, look, start, s, self.cfg.check.pan_sign,
-                                       self.cfg.cameras.wrist.hfov_deg)
+                                       self.cfg.cameras.wrist.hfov_deg, **tilt)
             except ValueError as e:
                 return self._give_up(f"{e} - move the cube closer")
             phase = "Scripted grasp" if handoff_at is None else "Scripted approach (then ACT)"
