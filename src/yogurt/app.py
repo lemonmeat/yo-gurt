@@ -11,6 +11,7 @@ import hmac
 import json
 import logging
 import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -101,6 +102,8 @@ def make_app(cfg, brain: Brain) -> web.Application:
             return None
         return {"id": p.id, "pan": round(p.pan, 1)}
 
+    code = code_version()   # read once: the code this process runs, even if the checkout changes later
+
     @routes.get("/api/status")
     async def status(request):
         r = brain.request
@@ -138,7 +141,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "spoken replies": brain.talker.status,
                 "leader arm": cfg.leader.port or "not configured",
             },
-            "machine": cfg.machine, "session": brain.session_status(),
+            "machine": cfg.machine, "code": code, "session": brain.session_status(),
             "capture": capture_status(),
             "check": {"pan_min": cfg.check.pan_min_deg, "pan_max": cfg.check.pan_max_deg},
             "autopilot": brain.autopilot.status(),
@@ -629,6 +632,19 @@ def make_app(cfg, brain: Brain) -> web.Application:
     app.on_startup.append(start)
     app.on_cleanup.append(stop)
     return app
+
+
+def code_version() -> dict:
+    """The git branch and commit of the checkout this app runs from ("+ changes" if files differ from it)."""
+    def git(*args: str) -> str:
+        try:
+            return subprocess.run(["git", *args], cwd=config.ROOT, capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    changed = git("status", "--porcelain", "--untracked-files=no", "--", "src", "config")
+    return {"branch": git("rev-parse", "--abbrev-ref", "HEAD") or "unknown",
+            "commit": git("rev-parse", "--short", "HEAD"), "changed": bool(changed)}
 
 
 def addresses(host: str, port: int) -> list[str]:

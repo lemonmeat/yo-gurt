@@ -135,6 +135,7 @@
 
 <header>
   <h1><svg class="i"><use href="#i-cup"/></svg>Yo-gurt</h1>
+  <span class="muted" id="code" style="font-size:13px;margin-left:10px" title="The git branch and commit this app was started from"></span>
   <div class="grow"></div>
   <span class="pill red pulse" id="lab-status" hidden><i></i><span></span></span>
   <a class="btn" href="/lab" title="Record, review and tidy up every dataset: grasp demonstrations, wrist images, wake word"><svg class="i s"><use href="#i-db"/></svg>Lab</a>
@@ -296,6 +297,7 @@ const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` clas
 
 function render() {
   const st = S.state, at = PIPELINE.indexOf(st);
+  if (S.code) $("code").textContent = `branch ${S.code.branch} · ${S.code.commit}${S.code.changed ? " + changes" : ""}`;
   $("pill").className = "pill " + (st === "KILLED" ? "red" : st === "SAFE_STOP" ? "amber" : st === "IDLE" ? "" : "blue pulse");
   $("state").textContent = st.replace("_", " ");
   $("since").textContent = `${S.seconds_in_state.toFixed(0)} s in this state`;
