@@ -116,14 +116,16 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
     Each step:
       cube left/right of its spot -> turn the base towards it
       cube above/below its spot   -> slide the gripper across its pointing direction towards it
-      cube smaller than target    -> advance along the camera's line of sight to the cube (bigger -> back off),
-                                     only while the cube is near its spot, so it never leaves the view
+      cube smaller than target    -> advance along the camera's line of sight to the cube (bigger: near enough,
+                                     no move), only while the cube is near its spot, so it never leaves the view
     The jaw tips stay between min_height_m and the height they started at (an advance the table stops goes
     forward instead of down); every move is capped at max_step_m
     and max_tip_deg, both halved once the cube is fine_after of the way to its grasp size. Out of reach at that
     angle, the gripper leans flatter (up to 40°); raises ValueError if even that cannot get there."""
     target, first = s.target, start.look
-    off = (abs(look.x - target.x), abs(look.y - target.y), abs(look.size - target.size))
+    # Bigger than the target is close enough: from steeply above, near the jaws the cube looks bigger than when it
+    # was measured, and requiring the size too kept the gripper hovering over it (2026-12-09).
+    off = (abs(look.x - target.x), abs(look.y - target.y), max(0.0, target.size - look.size))
     if max(off) <= s.tolerance:
         return None, "the cube sits between the jaws"
     grown = progress(look, start, target)
@@ -135,7 +137,9 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
     down = np.radians(pitch)
     sight, across = np.array([np.cos(seen), -np.sin(seen)]), np.array([np.sin(down), np.cos(down)])
     slide = -s.slide_gain * dy                                     # dy < 0: cube above its spot -> slide "up"
-    advance = s.advance_gain * -dsize / target.size if max(abs(dx), abs(dy)) <= s.advance_within else 0.0
+    # Only ever in, never back: a cube that looks too big is near enough, and backing off along the line of sight
+    # (nearly straight up, pointing steeply down) undid the slide that brings it down into the jaws: it hovered.
+    advance = max(0.0, s.advance_gain * -dsize / target.size) if max(abs(dx), abs(dy)) <= s.advance_within else 0.0
     move = slide * across + advance * sight
     move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
     if advance > 0 and (blocked := s.min_height_m - (height + move[1])) > 0:
