@@ -245,7 +245,7 @@ class GraspPolicy:
         """Call before each grasp attempt: forget the previous attempt's planned actions and restart the
         step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it.
         start_pan: the arm's pan now, which the policy sees as pan_reference (grasp.relative_pan)."""
-        if self.relative_pan and start_pan is not None:
+        if start_pan is not None and getattr(self, "relative_pan", False):   # __init__ resets before setting it
             self.pan_offset = self.pan_reference - start_pan
         # LeRobot sizes the action queue from n_action_steps on reset: size it for the largest step count.
         self.policy.config.n_action_steps = max(self.schedule)
