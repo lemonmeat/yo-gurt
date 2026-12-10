@@ -108,7 +108,9 @@ grasp:
   script:
     target: {x: 0.54, y: 0.80, size: 0.28}  # the cube between the open jaws: box centre and height, fractions of
                             # the wrist picture (measured on the Lab's grasp demonstrations at the moment they closed)
-    tolerance: 0.05         # lined up when x, y and size are all this near the target (its spread over the demos)
+    tolerance: 0.025        # lined up when x, y and size are all this near the target. Was 0.05 (the target's spread
+                            # over the demos), but then a cube looking 0.23 tall counted, and coming down steeply after
+                            # the ACT policy (73-75° down, 9 cm up) the gripper closed right above it (2026-12-09)
     pitch_deg: 65           # gripper angle below horizontal at the cube (survey pose: 34), as when target was measured
     slide_gain: 0.15        # metres slid across the pointing direction per picture-height the cube is off
     max_tip_deg: 8          # most the gripper's angle changes per step
