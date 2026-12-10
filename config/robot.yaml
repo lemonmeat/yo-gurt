@@ -96,6 +96,12 @@ grasp:
   # the detector follows the cube in the wrist picture; then the scripted grasp (below) lines the cube up between
   # the jaws, closes and lifts. (The other way round, the policy was handed a pose it had never seen: 3-4 cm up at
   # 50° down where its demos are 13 cm up at 62°, and ignored the cup; 2026-12-09.)
+  # Pan relative to where the grasp starts: the ACT policy is told the base started at pan_reference_deg (null: the
+  # mean pan of its own training data, from its saved stats; -34° for act_grasp/040000) wherever Check centred the
+  # cube, and its pan commands are turned back by the same angle. The wrist camera turns with the base, so the cube
+  # looks as in the demonstrations even at pans they never covered (they started between about -54° and -16°).
+  relative_pan: true
+  pan_reference_deg: null
   hybrid:
     handoff_at: 0.5         # hand over once the cube has grown this far from its size at the start to its grasp
                             # size (grasp.progress: 0 = where Check left the arm, 1 = between the jaws), or once it

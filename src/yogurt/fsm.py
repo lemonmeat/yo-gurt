@@ -982,7 +982,10 @@ class Brain:
         """Run the ACT policy for up to duration_s, or until the gripper holds the cube (HeldRule) or the operator
         presses Grasp done: "VERIFY". In a hybrid grasp (handoff given) also until handoff is set, and running out
         of time hands over too: "handoff"."""
-        self.policy.reset(survey)
+        self.policy.reset(survey, self.arm.pos["shoulder_pan"])
+        if self.policy.relative_pan:
+            self.say(f"ACT policy sees the pan relative to the start: {self.arm.pos['shoulder_pan']:.0f}° here is its "
+                     f"{self.policy.pan_reference:.0f}°")
         held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
         period, started = 1.0 / self.cfg.grasp.fps, time.monotonic()
         doing = "grasping" if handoff is None else "reaching for the cube (then the scripted grasp)"

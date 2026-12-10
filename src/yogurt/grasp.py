@@ -222,10 +222,31 @@ class GraspPolicy:
         (self.camera, feature), = cameras.items()   # e.g. "observation.images.wrist"
         _, self.image_height, self.image_width = feature.shape   # channels first
         self.survey = None
+        # Pan relative to where the attempt starts (grasp.relative_pan): the policy is told it started at
+        # pan_reference (grasp.pan_reference_deg, or the mean pan of its training data), and its pan commands are
+        # turned back by the same angle. Turning the base turns the whole scene the wrist camera sees with it, so
+        # a cube Check centred at any pan looks as it did in the demonstrations, outside their pans too.
+        self.relative_pan = bool(cfg.grasp.get("relative_pan", False))
+        reference = cfg.grasp.get("pan_reference_deg")
+        self.pan_reference = float(reference) if reference is not None else self._trained_mean("shoulder_pan")
+        if self.relative_pan and self.pan_reference is None:
+            raise ValueError("grasp.relative_pan needs grasp.pan_reference_deg: this policy has no saved state stats")
+        self.pan_offset = 0.0   # added to the pan the policy sees, taken off the pan it commands
 
-    def reset(self, survey: np.ndarray | None = None) -> None:
+    def _trained_mean(self, joint: str) -> float | None:
+        """The mean of joint over the policy's training data, from its saved normalization stats (or None)."""
+        for step in getattr(self.preprocess, "steps", []):
+            mean = (getattr(step, "stats", None) or {}).get("observation.state", {}).get("mean")
+            if mean is not None:
+                return float(np.asarray(mean, dtype=np.float64).reshape(-1)[JOINTS.index(joint)])
+        return None
+
+    def reset(self, survey: np.ndarray | None = None, start_pan: float | None = None) -> None:
         """Call before each grasp attempt: forget the previous attempt's planned actions and restart the
-        step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it."""
+        step schedule. survey: the wrist frame (BGR) the attempt starts with; a two-camera policy needs it.
+        start_pan: the arm's pan now, which the policy sees as pan_reference (grasp.relative_pan)."""
+        if self.relative_pan and start_pan is not None:
+            self.pan_offset = self.pan_reference - start_pan
         # LeRobot sizes the action queue from n_action_steps on reset: size it for the largest step count.
         self.policy.config.n_action_steps = max(self.schedule)
         self.policy.reset()
@@ -250,7 +271,8 @@ class GraspPolicy:
         picture = wrist_image(frame, self.image_width, self.image_height)
         observation = {
             self.camera: picture,
-            "observation.state": np.array([joints[j] for j in JOINTS], dtype=np.float32),
+            "observation.state": np.array([joints[j] + (self.pan_offset if j == "shoulder_pan" else 0.0)
+                                           for j in JOINTS], dtype=np.float32),
         }
         if self.survey_camera:
             observation[self.survey_camera] = self.survey
@@ -264,4 +286,6 @@ class GraspPolicy:
         action = predict_action(observation, self.policy, self.device, self.preprocess, self.postprocess,
                                 use_amp=False, task=self.cfg.grasp.task, robot_type="so101_follower")
         values = np.asarray(action.detach().cpu(), dtype=np.float64).reshape(-1)
-        return dict(zip(JOINTS, values.tolist(), strict=True))
+        targets = dict(zip(JOINTS, values.tolist(), strict=True))
+        targets["shoulder_pan"] -= self.pan_offset
+        return targets
