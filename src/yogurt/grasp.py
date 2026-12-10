@@ -118,7 +118,8 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
       cube above/below its spot   -> slide the gripper across its pointing direction towards it
       cube smaller than target    -> advance along the camera's line of sight to the cube (bigger -> back off),
                                      only while the cube is near its spot, so it never leaves the view
-    The jaw tips stay between min_height_m and the height they started at; every move is capped at max_step_m
+    The jaw tips stay between min_height_m and the height they started at (an advance the table stops goes
+    forward instead of down); every move is capped at max_step_m
     and max_tip_deg, both halved once the cube is fine_after of the way to its grasp size. Out of reach at that
     angle, the gripper leans flatter (up to 40°); raises ValueError if even that cannot get there."""
     target, first = s.target, start.look
@@ -137,6 +138,13 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
     advance = s.advance_gain * -dsize / target.size if max(abs(dx), abs(dy)) <= s.advance_within else 0.0
     move = slide * across + advance * sight
     move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
+    if advance > 0 and (blocked := s.min_height_m - (height + move[1])) > 0:
+        # The table is in the way. Pointing steeply down (as after the ACT policy, 70-77°) the line of sight to the
+        # cube runs almost straight down, so advancing along it would only press the jaws on the table, and the
+        # gripper hovered over the cube (2026-12-09). Go forward by what could not go down: the open jaws close in
+        # on the cube at table height instead.
+        move = move + np.array([blocked, blocked])
+        move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
     reach, height = reach + move[0], min(max(s.min_height_m, height + move[1]), start.height)
     tip = start.pitch + (s.pitch_deg - start.pitch) * grown - pitch
     pitch += min(max(tip, -s.max_tip_deg * fine), s.max_tip_deg * fine)

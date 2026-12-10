@@ -187,8 +187,9 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
             def detect(self, frame, min_score):
                 growing = brain.state == "GRASP" and (trigger == "size" or not brain._act_driving)
                 if growing:
-                    looks.append(dict(brain.arm.pos))
-                size = 36 + 4.5 * len(looks)   # 0.10, 0.1125, ... of 360 px
+                    looks.append("act" if brain._act_driving else "script")
+                # 0.10, 0.1125, ... of 360 px; faster once the script drives (it steps in until the cube is big)
+                size = 36 + 4.5 * sum(1 for p in looks if p == "act") + 12 * sum(1 for p in looks if p != "act")
                 # ... and lower in the picture, where the approach wants it at that size (as a real cup comes)
                 y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (brain.cfg.grasp.script.target.size * 360 - 36))
                 x = 0.54 * 640 if brain.state == "GRASP" else 320   # centred by Check; in line with the jaws
@@ -216,7 +217,7 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
         messages = [e["message"] for e in brain.events]
         assert brain.policy.resets == 1 and acts, "the ACT policy never ran"
         handing = [m for m in messages if "handing over to the scripted grasp" in m]
-        assert handing, messages[-8:]
+        assert handing, messages[-12:]
         assert ("grown" if trigger == "size" else "s are up") in handing[0], handing[0]
         assert phases.index("script") > phases.index("act"), "the policy did not drive first"
         assert "act" not in phases[phases.index("script"):], "the policy drove after the handover"
@@ -434,3 +435,22 @@ def test_the_yogurt_detector_can_be_switched_from_the_ui(monkeypatch, tmp_path):
     assert brain.cfg.models.yogurt_detector == "models/new/yogurt_detector.onnx"
     with pytest.raises(ValueError):
         brain.use_detector("models/grasp_verify.onnx")
+
+
+def test_servo_step_goes_forward_when_the_table_stops_it_going_down():
+    """Pointing steeply down with the jaw tips at min_height_m and the cube still small, advancing along the line of
+    sight would go down into the table; the step goes forward instead (it hovered over the cube on 2026-12-09)."""
+    from yogurt import grasp, kinematics
+    s = config.load("laptop").grasp.script
+    joints = {"shoulder_pan": -4.9, "shoulder_lift": -15.9, "elbow_flex": 41.4, "wrist_flex": 46.0,
+              "wrist_roll": -78.0, "gripper": 89.6}   # where it hovered on gurt: 24 cm out, 4 cm up, 72° down
+    reach, height, pitch = kinematics.plane(joints)
+    assert height < 0.045 and pitch > 65, (height, pitch)
+    first = grasp.Look(0.45, 0.55, 0.12)
+    start = grasp.Start(first, 0.09, 73.0)
+    look = grasp.Look(0.47, 0.62, 0.20)   # where it should be at this size, but too small: advance
+    pose, why = grasp.servo_step(joints, look, start, s, 1, 70.0)
+    new_reach, new_height, _ = kinematics.plane({**joints, **pose})
+    assert new_height >= s.min_height_m - 0.005, new_height
+    assert new_reach > reach + 0.01, (reach, new_reach, why)
+
