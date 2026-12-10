@@ -12,9 +12,9 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from yogurt import config, fsm, vision
 from yogurt.app import make_app
-from yogurt.arm import Arm, joint_limits
+from yogurt.arm import Arm, ArmError, joint_limits
 from yogurt.audio import Mic, delay_to_bearing, stereo_delay
-from yogurt.parse import Command
+from yogurt.parse import Command, Layout, plan_recipe
 
 
 class NoCamera:
@@ -28,10 +28,15 @@ class NoCamera:
 def make_brain(monkeypatch) -> fsm.Brain:
     cfg = config.load("laptop")
     cfg.arm["port"] = "sim"
-    cfg.arm.update(speed_dps=2000, max_speed_dps=2000, gripper_speed=2000, max_lead_deg=400)  # a fast simulated arm
+    cfg.arm.update(speed_dps=2000, max_speed_dps=2000, gripper_speed=2000, max_lead_deg=400,  # a fast simulated arm
+                   carry_speed_dps=2000, carry_accel_dps2=1e6)
+    cfg.pour["tilt_speed_dps"] = 2000
     # no trained models: the operator's buttons stand in for them
     cfg.models.update({name: "models/none" for name in cfg.models if name != "act_device"})
-    monkeypatch.setattr(fsm, "parse_command", lambda text, url, model, **kw: Command(text, True, "speaker", "me"))
+    monkeypatch.setattr(fsm, "parse_command",
+                        lambda text, url, model, drinks, **kw: Command(text, "drink", "speaker", "me", "latte"))
+    monkeypatch.setattr(fsm, "parse_layout",   # "milk on the left, then coffee"
+                        lambda text, url, model, **kw: Layout(text, [("milk", "left"), ("coffee", "next")]))
     monkeypatch.setattr(fsm.audio, "Transcriber", lambda cfg: SimpleNamespace(model=None, error=None))
     mic = Mic(cfg)
     monkeypatch.setattr(mic, "open", lambda: None)
@@ -75,6 +80,34 @@ def test_arm_never_jumps_overshoots_or_pushes_against_an_obstacle():
     arm.set_target({"wrist_flex": 150.0})
     arm._step(1 / 30)
     assert arm.cmd["wrist_flex"] < 102.5
+
+
+def test_a_held_cup_stays_upright_and_is_never_tipped_to_reach_a_pose():
+    cfg = config.load("laptop")
+    cfg.arm["port"] = "sim"
+    arm = Arm(cfg)
+    arm.torque = True
+    start = {"shoulder_pan": 0.0, "shoulder_lift": -30.0, "elbow_flex": 20.0, "wrist_flex": 15.0, "wrist_roll": -90.0}
+    arm.cmd.update(start), arm.pos.update(start), arm.target.update(start)
+    arm.lock_roll(arm.cmd["wrist_roll"])
+    arm.lock_pitch(arm.pitch())   # 5° down
+    # A taught pose (and a policy action) asks for its own wrist_flex and wrist_roll: both are overridden.
+    arm.set_target({"shoulder_pan": 60.0, "shoulder_lift": 10.0, "elbow_flex": -40.0, "wrist_flex": 90.0,
+                    "wrist_roll": 0.0}, speed=9999)
+    pitches, speeds, last = [], [], dict(arm.cmd)
+    for _ in range(300):
+        arm._step(1 / 30)
+        arm.pos.update(arm.cmd)
+        pitches.append(arm.pitch())
+        speeds.append(max(abs(arm.cmd[j] - last[j]) * 30 for j in ("shoulder_pan", "shoulder_lift", "elbow_flex")))
+        last = dict(arm.cmd)
+    assert arm.cmd["shoulder_pan"] == 60.0 and arm.cmd["wrist_roll"] == -90.0
+    assert max(abs(p - 5.0) for p in pitches) < 1e-6
+    assert max(speeds) <= cfg.arm.carry_speed_dps + 1e-6 and speeds[0] <= cfg.arm.carry_accel_dps2 / 30 + 1e-6
+    # Where wrist_flex cannot keep the pitch, the move is refused rather than the cup tipped.
+    with pytest.raises(ArmError, match="cannot keep the cup level"):
+        arm.set_target({"shoulder_lift": -90.0, "elbow_flex": -90.0})
+    assert arm.target["shoulder_lift"] == 10.0
 
 
 def test_voice_direction_from_the_two_microphones():
@@ -153,7 +186,7 @@ def test_check_sweeps_from_where_it_starts_and_looks_at_each_frame_once(monkeypa
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
-        brain.signal("command", "give me the yogurt")
+        brain.go("CHECK")   # no recipe: Check sweeps for any cup
         await reach(brain, "CHECK")
         while brain.state == "CHECK":
             pans.append(brain.arm.pos["shoulder_pan"])
@@ -198,9 +231,9 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
                                          "yogurt")]
 
         class Policy:
-            chunk, replans, steps, resets, uses_cube = 100, 1, 30, 0, False
+            chunk, replans, steps, resets, uses_cube, relative_pan = 100, 1, 30, 0, False, False
 
-            def reset(self, survey=None):
+            def reset(self, survey=None, pan=None):
                 self.resets += 1
 
             def act(self, frame, joints):
@@ -211,7 +244,7 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
-        brain.signal("command", "give me the yogurt")
+        brain.go("CHECK")   # no recipe: Check sweeps for any cup
         await reach(brain, "GRASP")
         await reach(brain, "VERIFY")
         messages = [e["message"] for e in brain.events]
@@ -265,7 +298,7 @@ def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch, sag):
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
-        brain.signal("command", "give me the yogurt")
+        brain.go("CHECK")   # no recipe: Check sweeps for any cup
         await reach(brain, "GRASP")
         while brain.state == "GRASP":
             await asyncio.sleep(0.02)
@@ -282,22 +315,63 @@ def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch, sag):
     asyncio.run(scenario())
 
 
+def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():
+    order = ["coffee", "chocolate", "milk", "sugar"]
+    latte = {"coffee": "little", "milk": "lots", "chocolate": "none", "sugar": "none"}
+    plan = plan_recipe(latte, ["milk", "coffee", "unknown"], order)
+    assert plan.pours == [("coffee", "little", 1), ("milk", "lots", 0)] and plan.target == 2 and plan.target_guessed
+    plan = plan_recipe(latte | {"sugar": "lots"}, ["target", "coffee", "milk", "unknown"], order)
+    assert plan.target == 0 and not plan.target_guessed and plan.skipped == ["sugar"]
+    assert "do not know which" in plan_recipe(latte, ["milk", "unknown", "unknown"], order)
+    assert "is on the table" in plan_recipe({"chocolate": "lots"}, ["milk", "unknown"], order)
+    assert Layout("", [("milk", "left"), ("coffee", "middle")]).cups(4) == "there is no middle cup among 4"
+
+
 def test_full_request_then_safe_stop_and_kill(monkeypatch):
     async def scenario():
         brain = make_brain(monkeypatch)
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
-        for signal, value, state in [("command", "give me the yogurt", "CHECK"), ("found", True, "GRASP"),
-                                     ("grasped", True, "VERIFY"), ("held", False, "CHECK"), ("found", True, "GRASP"),
+        # A latte: the robot asks which cup holds what; three cups, milk on the left, then coffee, the third is the
+        # target. Coffee first (pour.order), then milk, then the drink is handed over.
+        steps = [("command", "make me a latte", "ASK"), ("layout", "milk on the left, then coffee", "SURVEY"),
+                 ("cups", [-30.0, 0.0, 30.0], "CHECK"), ("found", True, "GRASP"), ("grasped", True, "VERIFY"),
+                 ("held", False, "CHECK"), ("found", True, "GRASP"), ("grasped", True, "VERIFY"),
+                 ("held", True, "POUR")]
+        for signal, value, state in steps:
+            await asyncio.sleep(0.3)
+            brain.signal(signal, value)
+            await reach(brain, state)
+        r = brain.request
+        assert brain.scene.cups == ["milk", "coffee", "unknown"] and r.plan.target == 2 and r.attempts == 2
+        assert brain.arm.pitch_lock is not None and brain.arm.cmd["shoulder_pan"] == pytest.approx(30.0, abs=0.5)
+        # Safe Stop while the cup is tipped turns it back upright; resumed, the coffee is not poured again.
+        for _ in range(100):
+            if abs(brain.arm.cmd["wrist_roll"] - r.roll0) > 50:
+                break
+            await asyncio.sleep(0.02)
+        brain.go("SAFE_STOP")
+        await reach(brain, "SAFE_STOP")
+        for _ in range(100):
+            if brain.arm.cmd["wrist_roll"] == pytest.approx(r.roll0):
+                break
+            await asyncio.sleep(0.02)
+        assert brain.arm.cmd["wrist_roll"] == pytest.approx(r.roll0) and r.done == ["coffee"]
+        brain.go("POUR", "resumed")
+        await reach(brain, "CHECK")   # Put back, then the milk
+        assert r.step == 1 and brain.arm.pitch_lock is None and brain.arm.roll_lock is not None
+        for signal, value, state in [("found", True, "GRASP"), ("grasped", True, "VERIFY"), ("held", True, "POUR"),
+                                     ("poured", True, "CHECK"), ("found", True, "GRASP"),
                                      ("grasped", True, "VERIFY"), ("held", True, "HANDOFF")]:
             await asyncio.sleep(0.3)
             brain.signal(signal, value)
             await reach(brain, state)
-        assert brain.request.target_role == "requester" and brain.request.attempts == 2
+        assert r.done == ["coffee", "milk"] and r.step == 2 and r.target_role == "requester"
         await asyncio.sleep(0.5)
         brain.signal("grabbed")
         await reach(brain, "IDLE")
+        assert not brain.arm.carrying and brain.scene.layout is not None   # the layout is kept for the next order
 
         brain.go("HANDOFF")  # jumping straight there: no requester, nobody in view
         await reach(brain, "HANDOFF")

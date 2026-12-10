@@ -272,8 +272,11 @@
   .ivwrap { position:relative; display:inline-block; }
   .ivwrap img { display:block; max-width:100%; max-height:calc(100vh - var(--hdr) - 230px); -webkit-user-drag:none; }
   .ivstage.draw .ivwrap { cursor:crosshair; }
-  #iv-box { position:absolute; border:2px solid var(--amber); pointer-events:none; }
-  #iv-box.sug { border-style:dashed; border-color:var(--blue3); }
+  #iv-boxes .bx2 { position:absolute; border:2px solid var(--amber); cursor:pointer; }
+  #iv-boxes .bx2.sug { border-style:dashed; border-color:var(--blue3); }
+  #iv-boxes .bx2.sel { border-color:var(--orange4); box-shadow:0 0 0 2px rgba(0,0,0,.6), 0 0 0 4px var(--orange4); }
+  #iv-boxes .bx2.draft { border-style:dotted; pointer-events:none; }
+  #iv-boxes .bx2 i { position:absolute; left:0; top:-18px; font:600 11px/16px system-ui; font-style:normal; color:#000; background:var(--amber); padding:0 4px; border-radius:3px; }
   .ivtools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
 
   #toasts { position:fixed; right:16px; bottom:16px; z-index:40; display:flex; flex-direction:column; gap:8px; width:380px; max-width:calc(100% - 32px); }
@@ -313,7 +316,7 @@
   <a class="btn ghost" href="/" title="Back to the robot page"><svg class="i"><use href="#i-back"/></svg>Robot</a>
   <h1><svg class="i"><use href="#i-db"/></svg>Yo-gurt Lab</h1>
   <nav class="tabs" id="tabs">
-    <button data-tab="grasp">Grasp demonstrations</button>
+    <button data-tab="grasp">Demonstrations</button>
     <button data-tab="images">Wrist images <span class="live" id="tab-cap" hidden title="Saving pictures"></span></button>
     <button data-tab="wake">Wake word</button>
   </nav>
@@ -389,12 +392,14 @@
       </div>
     </div>
     <div class="card train">
-      <div class="dim" style="font-size:13px">Train the grasp policy on this dataset
+      <div class="dim" style="font-size:13px"><span id="t-what">Train the policy on this dataset</span>
         <button class="btn sm" id="t-copy" style="margin-left:8px"><svg class="i s"><use href="#i-copy"/></svg>Copy</button></div>
       <code class="mono" id="t-cmd"></code>
       <div class="hint">Use <span class="mono">--policy.device=mps</span> on an Apple laptop or <span class="mono">cpu</span> anywhere, then copy
-        <span class="mono">outputs/…/checkpoints/last/pretrained_model</span> to <span class="mono">models/act_grasp</span> (see data/grasp_act/README.md).</div>
+        <span class="mono">outputs/…/checkpoints/last/pretrained_model</span> into <span class="mono">models/</span> and point
+        <span class="mono" id="t-use">models.act_grasp</span> at it in the hardware file (see data/grasp_act/README.md).</div>
       <div class="cleanbox" id="t-clean"><span id="t-clean-text"></span>
+        <button class="btn sm" id="t-autotrim" title="Cut the idle start and the long hold after the lift of every take you have not trimmed by hand">Trim all to the grasp</button>
         <button class="btn sm" id="t-export" hidden>Make cleaned copy</button>
         <button class="btn sm" id="t-upload" title="Push this dataset to the Hugging Face Hub">Upload to Hugging Face</button></div>
     </div>
@@ -441,8 +446,10 @@
       <div class="bar"><i id="r-bar"></i></div>
       <div class="actions">
         <button class="bigbtn" id="r-primary"><span id="r-primary-label">…</span><span class="key" id="r-primary-key">→</span></button>
+        <button class="rerec" id="r-takeover" hidden>Take over<span class="key">T</span></button>
         <button class="rerec" id="r-rerec"><svg class="i"><use href="#i-redo"/></svg>Re-record<span class="key">DEL / ←</span></button>
       </div>
+      <div class="center dim" id="r-score" hidden></div>
       <div class="recfoot">Space = SAFE STOP (pauses the session) · Esc = KILL · Episodes are only kept when you end them yourself:
         one that runs out of time is discarded and recorded again.</div>
     </div>
@@ -544,10 +551,11 @@
       <button class="btn sm danger" id="iv-del" title="Delete this picture (Delete)"><svg class="i s"><use href="#i-trash"/></svg>Delete</button>
       <button class="btn sm icon ghost" data-close aria-label="Close (Esc)"><svg class="i s"><use href="#i-x"/></svg></button>
     </div>
-    <div class="ivstage" id="iv-stage"><div class="ivwrap" id="iv-wrap"><img id="iv-img" alt=""><div id="iv-box" hidden></div></div></div>
+    <div class="ivstage" id="iv-stage"><div class="ivwrap" id="iv-wrap"><img id="iv-img" alt=""><div id="iv-boxes"></div></div></div>
     <div class="ivtools" id="iv-tools">
-      <button class="btn" id="iv-save" title="Enter">Save box</button>
-      <button class="btn" id="iv-none" title="N">No yogurt in this picture</button>
+      <button class="btn" id="iv-save" title="Enter">Save boxes</button>
+      <button class="btn" id="iv-remove" title="X: the selected box (click one to select it), else the last">Remove box</button>
+      <button class="btn" id="iv-none" title="N">No cup in this picture</button>
       <button class="btn ghost" id="iv-clear">Forget the label</button>
       <span class="dim" id="iv-status" style="font-size:13px"></span>
       <div class="grow"></div>
@@ -569,7 +577,11 @@
 
 <div class="overlay" id="dlg-record" hidden>
   <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="f-title">
-    <h3 id="f-title">Record grasp demonstrations</h3>
+    <h3 id="f-title">Record demonstrations</h3>
+    <div class="seg" id="f-kind" role="radiogroup" aria-label="What to demonstrate" style="margin:4px 0 10px">
+      <button type="button" data-kind="grasp" role="radio">Grasp a cup</button>
+      <button type="button" data-kind="pour" role="radio">Pour from a held cup</button>
+    </div>
     <p id="f-desc" class="center"></p>
     <div id="f-alerts"></div>
     <div id="f-name-row">
@@ -587,14 +599,38 @@
     </div>
     <div class="hint">End each episode yourself before its time runs out, or it is discarded and recorded again.
       Reset 0 = wait until you press Start Next Episode.</div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:4px;font-size:13px">
+      <input type="checkbox" id="f-correct"> Corrections: the trained policy drives, you take over (HG-DAgger)</label>
+    <div class="hint">Each take, the loaded policy (the grasp model chosen on the robot page, or <span class="mono">models.act_pour</span>)
+      runs on its own while you hold the leader arm. The moment it goes wrong press <b>Take over</b> (T): the follower stops, you match
+      the leader to it and finish the job, and only your part is recorded (marked CORRECTION). If it finishes by itself, press
+      <b>Policy did it</b>: nothing is recorded. Record these into a dataset of their own and train on a collection of it with your
+      full demonstrations. The share of takes it needed no help is the policy's score.</div>
+    <div id="f-dart-box">
     <label class="f" for="f-dart">Perturbed takes (%)</label>
     <input type="number" id="f-dart" min="0" max="100" step="1">
     <div class="hint">DART: in this share of takes the follower drifts slightly off the leader (smooth noise, gripper untouched)
       and the dataset keeps your clean leader motion as the action. Steer it back as you would by eye; the policy learns to recover. 0 = off.</div>
+    </div>
+    <div id="f-grasp-opts">
     <label style="display:flex;gap:8px;align-items:center;margin-top:14px;font-size:13px">
       <input type="checkbox" id="f-survey"> Start each episode from the survey pose</label>
-    <div class="hint">On: before each take the robot moves to the survey pose, finds the cup and centres on it, as its own grasp
-      does. Off: each take starts wherever the arm is, so you can record grasps from any position.</div>
+    <div class="hint">On: before each take the robot moves to the survey pose, finds the cup nearest the middle of the picture and
+      centres on it, as its own grasp does (put other cups beside it: it must learn to take the middle one). Off: each take starts
+      wherever the arm is, so you can record grasps from any position.</div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:14px;font-size:13px">
+      <input type="checkbox" id="f-lockroll"> Keep wrist roll fixed</label>
+    <div class="hint">As the robot's own grasp does (so a held cup never tips): the follower's roll stays put whatever the leader's
+      does, and the recorded action says so. Leave on for cup grasps.</div>
+    </div>
+    <div id="f-pour-opts">
+    <label style="display:flex;gap:8px;align-items:center;margin-top:14px;font-size:13px">
+      <input type="checkbox" id="f-level"> Start each take level, at the pouring height</label>
+    <div class="hint">In the reset, grasp an ingredient cup with the leader arm and hold it upright near the target cup. When the take
+      begins, the robot puts it level at <span class="mono">pour.height_m</span>, where its own Carry leaves the cup, and the
+      leader takes over from there: move it over the target cup and tip it (wrist roll) until it pours, then End Episode.
+      The robot then holds it tipped for as long as the amount needs, so stop at the tip.</div>
+    </div>
     <div class="hint bad" id="f-error"></div>
     <div class="foot">
       <button class="btn cancel" data-close>Cancel</button>
@@ -839,6 +875,8 @@ const PHASES = {
   preparing:   {pill:"PREPARING", colour:"", caption:"Getting ready", button:"Preparing…"},
   positioning: {pill:"FINDING THE CUP", colour:"blue", caption:"Check: the arm looks for the cup and centres on it", button:"Cup is centred", key:true},
   syncing:     {pill:"MATCH THE LEADER ARM", colour:"blue", caption:"Waiting for the leader arm to match the follower", button:"Waiting for the leader arm…"},
+  policy:      {pill:"POLICY DRIVING — EPISODE {n}", colour:"blue", caption:"The policy drives: press Take over (T) the moment it goes wrong", button:"Policy is driving…"},
+  policy_done: {pill:"DID THE POLICY DO IT?", colour:"amber", caption:"The policy thinks it is done: is it?", button:"Policy did it", key:true},
   recording:   {pill:"RECORDING EPISODE {n}", colour:"red", button:"End Episode", key:true},
   saving:      {pill:"SAVING EPISODE {n}", colour:"", caption:"Saving the episode", button:"Saving…"},
   resetting:   {pill:"RESET — GET READY", colour:"orange", button:"Start Next Episode", key:true},
@@ -893,12 +931,18 @@ function renderRecording(ses) {
   $("r-bar").style.background = c.bar;
 
   const label = ses.phase === "resetting" && ses.done ? "Finish Session" : ph.button;
-  const enabled = ["positioning", "recording", "resetting", "paused"].includes(ses.phase) && pressed !== ses.phase_id;
+  const enabled = ["positioning", "policy_done", "recording", "resetting", "paused"].includes(ses.phase) && pressed !== ses.phase_id;
   $("r-primary").className = "bigbtn " + c.button;
   $("r-primary").disabled = !enabled;
   $("r-primary-label").textContent = label;
   $("r-primary-key").hidden = !ph.key;
   $("r-rerec").disabled = ses.phase !== "recording" || pressed === ses.phase_id;
+  $("r-takeover").hidden = !ses.correct;
+  $("r-takeover").disabled = !["policy", "policy_done"].includes(ses.phase) || pressed === ses.phase_id;
+  $("r-score").hidden = !ses.correct;
+  $("r-score").textContent = ses.policy_runs
+    ? `Policy: ${ses.fine} of ${ses.policy_runs} run${ses.policy_runs === 1 ? "" : "s"} needed no help · ${ses.takeovers} taken over · ${ses.saved} correction${ses.saved === 1 ? "" : "s"} saved`
+    : "Policy: no runs yet";
 }
 
 function feed(on) {  // the wrist stream only runs while it is on screen
@@ -917,6 +961,7 @@ async function sessionAction(action) {
 }
 $("r-primary").onclick = () => sessionAction(S.session.phase === "paused" ? "resume" : "next");
 $("r-rerec").onclick = () => sessionAction("rerecord");
+$("r-takeover").onclick = () => sessionAction("takeover");
 $("r-stop").onclick = () => openDialog("dlg-stop");
 $("st-go").onclick = async () => {
   const d = $("dlg-stop"); d.dataset.busy = "1"; $("st-go").disabled = true; $("st-go").textContent = "Stopping…";
@@ -933,6 +978,7 @@ function afterSession(last) {
   $("d-title").textContent = last.reason === "all episodes recorded" ? "Session complete" : "Session ended";
   let text = `${last.saved} episode${last.saved === 1 ? "" : "s"} saved to ${last.dataset}`;
   if (last.total != null && last.kept) text += ` (it now has ${last.total})`;
+  if (last.policy_runs) text += `. The policy needed no help in ${last.fine} of ${last.policy_runs} runs (${Math.round(100 * last.fine / last.policy_runs)} %)`;
   text += `. Ended because: ${last.reason}.`;
   if (last.note) text += ` Note: ${last.note}.`;
   $("d-text").textContent = text;
@@ -942,10 +988,26 @@ $("d-browse").onclick = () => { showSummary = false; wanted = {name:summaryDatas
 $("d-close").onclick = () => { showSummary = false; tab = "grasp"; render(); };
 
 // ---------------------------------------------------------------- record dialog (LeLab's RecordingModal)
-let LIST = null, appendTo = null;
+let LIST = null, appendTo = null, formKind = "grasp";
 const FORM_KEY = "yogurt.lab.form";
-function stamp() { const d = new Date(), p = n => String(n).padStart(2, "0");
-  return `grasp_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; }
+function stamp(kind) { const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${kind}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; }
+function setFormKind(kind, fresh) {
+  formKind = kind;
+  $("f-kind").querySelectorAll("button").forEach(b => { const on = b.dataset.kind === kind; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); b.disabled = !!appendTo && !on; });
+  $("f-grasp-opts").hidden = kind !== "grasp"; $("f-pour-opts").hidden = kind !== "pour";
+  if (fresh) {
+    const saved = (JSON.parse(localStorage.getItem(FORM_KEY) || "{}")[kind]) || {};
+    if (!appendTo) $("f-name").value = stamp(kind);
+    $("f-task").value = saved.task || (kind === "pour" ? LIST.defaults.pour_task : LIST.defaults.task);
+    $("f-survey").checked = kind === "grasp" && (saved.from_survey ?? true);
+    $("f-lockroll").checked = kind === "grasp" && (saved.lock_roll ?? true);
+    $("f-level").checked = kind === "pour" && (saved.level_start ?? true);
+    $("f-correct").checked = saved.correct ?? false;
+  }
+  checkForm();
+}
+$("f-kind").onclick = e => { const b = e.target.closest("button"); if (b && !b.disabled) setFormKind(b.dataset.kind, true); };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function blockers() {
@@ -959,31 +1021,35 @@ function blockers() {
 }
 function openRecord(target) {
   appendTo = target;
-  const saved = JSON.parse(localStorage.getItem(FORM_KEY) || "{}");
-  $("f-title").textContent = target ? "Record more episodes" : "Record grasp demonstrations";
+  const kind = target ? (target.kind || "grasp") : (JSON.parse(localStorage.getItem(FORM_KEY) || "{}").last || "grasp");
+  const saved = (JSON.parse(localStorage.getItem(FORM_KEY) || "{}")[kind]) || {};
+  $("f-title").textContent = target ? `Record more ${kind} episodes` : "Record demonstrations";
   $("f-name-row").hidden = !!target;
-  $("f-name").value = stamp();
-  $("f-task").value = saved.task || LIST.defaults.task;
   $("f-n").value = saved.num_episodes || 10;
   $("f-ep").value = saved.episode_time_s || 20;
   $("f-reset").value = saved.reset_time_s ?? 15;
   $("f-dart").value = saved.dart_percent ?? LIST.defaults.dart_percent ?? 50;
-  $("f-survey").checked = saved.from_survey ?? false;
   $("f-error").textContent = "";
-  checkForm();
+  setFormKind(kind, true);
   openDialog("dlg-record");
 }
 function formValues() {
   return {dataset: appendTo ? appendTo.name : $("f-name").value.trim(), new: !appendTo, task: $("f-task").value.trim(),
           num_episodes: Number($("f-n").value), episode_time_s: Number($("f-ep").value), reset_time_s: Number($("f-reset").value),
-          dart_percent: Number($("f-dart").value), from_survey: $("f-survey").checked};
+          dart_percent: Number($("f-dart").value), kind: formKind,
+          from_survey: formKind === "grasp" && $("f-survey").checked, lock_roll: formKind === "grasp" && $("f-lockroll").checked,
+          level_start: formKind === "pour" && $("f-level").checked, correct: $("f-correct").checked};
 }
 function checkForm() {
   const v = formValues(), problems = blockers();
   $("f-desc").textContent = (appendTo ? `New episodes are added after the ${appendTo.episodes} already in ${appendTo.name}. ` : "")
-    + (v.from_survey
-      ? "Each episode: the robot finds and centres the cup, you bring the leader arm to the follower's pose, then grasp the cup, lift it a little and hold still."
-      : "Each episode starts wherever the arm is: you bring the leader arm to the follower's pose, then grasp the cup, lift it a little and hold still.");
+    + (v.correct
+      ? `Each episode: the trained ${v.kind} policy drives${v.from_survey ? " from where Check centred the cup" : v.level_start ? " from the level start" : ""}; press Take over (T) when it goes wrong, match the leader to the follower and finish the ${v.kind} yourself. Only your part is saved.`
+      : v.kind === "pour"
+      ? "Each episode: with an ingredient cup in the gripper, held upright near the target cup, you bring the leader arm to the follower's pose, then move the cup over the target cup and tip it until it pours, and End Episode."
+      : v.from_survey
+      ? "Each episode: the robot finds and centres the cup nearest the middle, you bring the leader arm to the follower's pose, then grasp the cup from the side, lift it a little and hold still."
+      : "Each episode starts wherever the arm is: you bring the leader arm to the follower's pose, then grasp the cup from the side, lift it a little and hold still.");
   const names = new Set((LIST?.datasets || []).map(d => d.name.toLowerCase()));
   let nameHint = `Saved in data/grasp_act/${v.dataset || "…"} as LeRobot dataset local/${v.dataset || "…"}.`, bad = false;
   if (!appendTo && !NAME_RE.test(v.dataset)) { nameHint = `A name is ${LIST.name_rule}.`; bad = true; }
@@ -994,14 +1060,20 @@ function checkForm() {
   const numbersOk = whole(v.num_episodes, 1, 200) && whole(v.episode_time_s, 3, 600) && whole(v.reset_time_s, 0, 600) && whole(v.dart_percent, 0, 100);
   $("f-error").textContent = numbersOk ? "" : "Episodes 1–200, episode time 3–600 s, reset time 0–600 s, perturbed 0–100 %, whole numbers.";
   const notes = problems.map(p => `<div class="warnbox">${esc(p)}</div>`);
-  if (!LIST.detector && v.from_survey) notes.push(`<div class="warnbox">No yogurt detector yet, so the robot cannot find the cup itself: before each episode, put the cup in the middle of the wrist picture and press <b>Cup is centred</b>.</div>`);
+  $("f-dart-box").hidden = v.correct;
+  if (v.correct && !(LIST.policies || {})[v.kind]) notes.push(`<div class="warnbox">No trained ${v.kind} policy is loaded to correct: ${v.kind === "pour" ? "set <span class=\"mono\">pour.mode: act</span> and <span class=\"mono\">models.act_pour</span>, then restart" : "choose a grasp model on the robot page"}.</div>`);
+  if (!LIST.detector && v.from_survey) notes.push(`<div class="warnbox">No cup detector yet, so the robot cannot find the cup itself: before each episode, put the cup in the middle of the wrist picture and press <b>Cup is centred</b>.</div>`);
   $("f-alerts").innerHTML = notes.join("");
   $("f-start").disabled = bad || !numbersOk || problems.length > 0 || !v.task;
 }
-["f-name", "f-task", "f-n", "f-ep", "f-reset", "f-dart", "f-survey"].forEach(id => $(id).addEventListener("input", checkForm));
+["f-name", "f-task", "f-n", "f-ep", "f-reset", "f-dart", "f-survey", "f-lockroll", "f-level", "f-correct"].forEach(id => $(id).addEventListener("input", checkForm));
 $("f-start").onclick = async () => {
   const v = formValues(), d = $("dlg-record");
-  localStorage.setItem(FORM_KEY, JSON.stringify({task:v.task, num_episodes:v.num_episodes, episode_time_s:v.episode_time_s, reset_time_s:v.reset_time_s, dart_percent:v.dart_percent, from_survey:v.from_survey}));
+  const store = JSON.parse(localStorage.getItem(FORM_KEY) || "{}");
+  store[v.kind] = {task:v.task, num_episodes:v.num_episodes, episode_time_s:v.episode_time_s, reset_time_s:v.reset_time_s, dart_percent:v.dart_percent,
+                   from_survey:v.from_survey, lock_roll:v.lock_roll, level_start:v.level_start, correct:v.correct};
+  store.last = v.kind;
+  localStorage.setItem(FORM_KEY, JSON.stringify(store));
   try { audio = audio || new AudioContext(); } catch {}  // unlock sound with this click
   d.dataset.busy = "1"; $("f-start").disabled = true; $("f-start").lastChild.textContent = "Starting…";
   try { await post("/api/lab/record", v); delete d.dataset.busy; closeDialog("dlg-record"); }
@@ -1025,7 +1097,7 @@ async function loadDatasets() {
   try { LIST = await get("/api/lab/datasets"); }
   catch (e) { toast("Could not list datasets", e.message, true); return; }
   const pick = $("picker"), ds = LIST.datasets;
-  pick.innerHTML = ds.map(d => `<option value="${esc(d.name)}">${esc(d.name)} — ${d.episodes} episode${d.episodes === 1 ? "" : "s"}${d.collection ? " · COLLECTION" : ""}${d.problem ? " (unreadable)" : ""}${d.recording ? " (recording)" : ""}</option>`).join("");
+  pick.innerHTML = ds.map(d => `<option value="${esc(d.name)}">${esc(d.name)} — ${d.kind === "pour" ? "POUR · " : "grasp · "}${d.episodes} episode${d.episodes === 1 ? "" : "s"}${d.collection ? " · COLLECTION" : ""}${d.problem ? " (unreadable)" : ""}${d.recording ? " (recording)" : ""}</option>`).join("");
   $("b-empty").hidden = ds.length > 0;
   pick.hidden = ds.length === 0;
   const name = ds.some(d => d.name === wanted.name) ? wanted.name
@@ -1084,6 +1156,8 @@ function renderStats() {
     + stat("On disk", D.collection ? `${own} MB + shared videos` : `${D.size_mb} MB`)
     + stat("Folder", D.path) + (ep ? stat("This episode", secs(ep.duration_s)) : "");
   $("t-cmd").textContent = D.train_command;
+  $("t-what").textContent = D.kind === "pour" ? "Train the pour policy on this dataset" : "Train the grasp policy on this dataset";
+  $("t-use").textContent = D.use_as;
   renderCollection();
   renderCleaning();
 }
@@ -1193,8 +1267,10 @@ function renderCleaning() {
     b.title = D.collection ? "Clean this take in the dataset it comes from" : b.dataset.title; });
   if (D.collection) { ["k-in", "k-out", "k-clear", "k-dis"].forEach(id => $(id).disabled = true);
     $("t-clean-text").innerHTML = `<span class="dim">Train on it directly: it already uses its datasets' cleaning. To trim or disable a take, open the dataset it comes from.</span>`;
-    $("t-export").hidden = true; return; }
-  if (c.is_copy) { $("t-clean-text").textContent = "This is a cleaned copy: edit the original dataset instead."; $("t-export").hidden = true; return; }
+    $("t-export").hidden = $("t-autotrim").hidden = true; return; }
+  if (c.is_copy) { $("t-clean-text").textContent = "This is a cleaned copy: edit the original dataset instead."; $("t-export").hidden = $("t-autotrim").hidden = true; return; }
+  $("t-autotrim").hidden = D.kind !== "grasp";
+  $("t-autotrim").disabled = busy || cleaningBusy || !D.episodes.some(e => !e.trim);
   const off = D.episodes.filter(e => e.disabled).length, trimmed = D.episodes.filter(e => e.trim).length;
   const fresh = c.copy_time && c.copy_time >= c.edit_time;
   const usable = `${c.usable_episodes} of ${D.total_episodes} episodes, ${c.usable_frames.toLocaleString()} frames`;
@@ -1233,6 +1309,19 @@ $("k-in").onclick = () => { const ep = D.episodes[cur]; editEpisode({trim:[frame
 $("k-out").onclick = () => { const ep = D.episodes[cur]; editEpisode({trim:[Math.min(keptRange(ep)[0], frame), frame + 1]}); };
 $("k-clear").onclick = () => editEpisode({trim:null});
 $("k-dis").onclick = () => editEpisode({disabled:!D.episodes[cur].disabled});
+$("t-autotrim").onclick = async () => {
+  if (!D || cleaningBusy) return;
+  const name = D.name;
+  cleaningBusy = "trim"; renderCleaning();
+  try {
+    const r = await post(`/api/lab/datasets/${enc(name)}/auto-trim`);
+    toast(`Trimmed ${r.trimmed} take${r.trimmed === 1 ? "" : "s"}`, `${r.seconds_cut} s cut; ${r.left} left as they were (trimmed by hand, or no grasp found). Check a few, then update the cleaned copy.`);
+    cleaningBusy = false;
+    wanted = {name, episode:cur};
+    await loadDatasets();
+  } catch (e) { toast("Not trimmed", e.message, true); }
+  finally { cleaningBusy = false; if (D) renderCleaning(); }
+};
 $("t-export").onclick = async () => {
   if (!D || cleaningBusy) return;
   const name = D.name;
@@ -1258,7 +1347,7 @@ function renderList() {
   $("eplist").innerHTML = D.episodes.map(e => `<div class="ep${e.index === cur ? " on" : ""}${e.disabled ? " off" : ""}" data-i="${e.index}">
       ${D.collection ? '<span style="width:25px"></span>' : `<input type="checkbox" aria-label="Select episode ${e.index}" ${marked.has(e.index) ? "checked" : ""}>`}
       <button class="go" type="button"><span class="n">${e.index}</span>${e.source ? `<span class="t mono" title="From ${esc(e.source[0])}, episode ${e.source[1]}">${esc(e.source[0])} · ${e.source[1]}</span>`
-                 : `<span class="t">${esc(e.tasks.join(", ") || "—")}</span>`}${e.disabled ? '<span class="bdg off">off</span>' : ""}${e.trim ? '<span class="bdg trim">trimmed</span>' : ""}${e.perturbed ? '<span class="bdg" title="Recorded with DART noise">DART</span>' : ""}<span class="d">${secs((e.kept_frames ?? e.length) / D.fps)}</span></button></div>`).join("");
+                 : `<span class="t">${esc(e.tasks.join(", ") || "—")}</span>`}${e.disabled ? '<span class="bdg off">off</span>' : ""}${e.trim ? '<span class="bdg trim">trimmed</span>' : ""}${e.perturbed ? '<span class="bdg" title="Recorded with DART noise">DART</span>' : ""}${e.corrected ? '<span class="bdg" title="A correction: the policy drove until you took over; only your part was recorded">CORRECTION</span>' : ""}<span class="d">${secs((e.kept_frames ?? e.length) / D.fps)}</span></button></div>`).join("");
   const on = $("eplist").querySelector(".ep.on");
   if (on) on.scrollIntoView({block:"nearest"});
 }
@@ -1668,18 +1757,18 @@ const when = t => new Date(t * 1000).toLocaleString([], {month:"short", day:"num
 // ---------------------------------------------------------------- wrist images
 const SET_NAMES = {"grasp_verify/held":"Grasp check — held", "grasp_verify/empty":"Grasp check — empty",
   "handoff_grab/grabbed":"Hand-off — grabbed", "handoff_grab/not_grabbed":"Hand-off — not grabbed",
-  "yogurt_detection/images":"Yogurt detector"};
+  "yogurt_detection/images":"Cup detector"};
 const LABEL_NAMES = {held:"held", empty:"empty", grabbed:"grabbed", not_grabbed:"not grabbed", images:"pictures"};
 const MODEL_OF = {grasp_verify:"grasp_verify", handoff_grab:"handoff_grab", yogurt_detection:"yogurt_detector"};
-const REQUEST = ["Start a request", "command", "give me the yogurt", ["IDLE"]];
+const LOOK = ["Look for a cup", "state", "CHECK", ["IDLE", "SAFE_STOP"]];   // Check with no recipe: any cup
 const HELPERS = {
-  yogurt_detection: {hint:"In Safe Stop, move to the survey pose (the view Check has), put the cup down, start saving and turn the arm so the cup crosses the picture.",
+  yogurt_detection: {hint:"In Safe Stop, move to the survey pose (the view Survey and Check have), put 2–4 cups down side by side, start saving and turn the arm so the cups cross the picture. Then box EVERY cup in every picture.",
     buttons:[["Survey pose", "pose", "survey", ["SAFE_STOP"]], ["Pan −5°", "jog", -5, ["SAFE_STOP"]], ["Pan +5°", "jog", 5, ["SAFE_STOP"]]]},
-  grasp_verify: {hint:"Run a request through to Verify: the arm lifts the cup to the camera and waits there. Save a burst while it waits; Not held sends it round again for the next one. The model only sees the white gripper box.",
-    buttons:[["Idle", "state", "IDLE", null], REQUEST, ["Yogurt centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
+  grasp_verify: {hint:"Look for a cup, grasp it, and the robot lifts it to the camera and waits in Verify. Save a burst while it waits; Not held sends it round again. While making a drink the gripper's position decides instead (cups.held_pct), so this model is only needed without a recipe (autopilot). It only sees the white gripper box.",
+    buttons:[["Idle", "state", "IDLE", null], LOOK, ["Cup centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
              ["Not held — go round again", "held", false, ["VERIFY"]]]},
-  handoff_grab: {hint:"Run a request through to Handoff (arm stretched out holding the cup), then SAFE STOP so it stays put. Use that same pose for every burst, grabbed and not grabbed. The model only sees the white gripper box: keep the cup and the hand around it inside it. Rest the arm with Return about once a minute: the shoulder works hard in that pose.",
-    buttons:[["Idle", "state", "IDLE", null], REQUEST, ["Yogurt centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
+  handoff_grab: {hint:"Look for a cup and grasp it from the side, then Held — go to Handoff (arm stretched out holding the cup), then SAFE STOP so it stays put. Use that same pose for every burst, grabbed and not grabbed. The model only sees the white gripper box: keep the cup and the hand around it inside it. Rest the arm with Return about once a minute: the shoulder works hard in that pose.",
+    buttons:[["Idle", "state", "IDLE", null], LOOK, ["Cup centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
              ["Held — go to Handoff", "held", true, ["VERIFY"]], ["Return (rest the arm)", "state", "RETURN", null]]},
 };
 let IM = null, iset = null, BL = [], burst = null, IMGS = [], picked = new Set(), lastPick = null, capWas = false, capBurst = null, burstToken = 0;
@@ -1719,7 +1808,8 @@ function renderImageSets() {
   $("i-progress").innerHTML = IM.image_sets[ds].map(lb => { const v = IM.sets[`${ds}/${lb}`];
     return progressRow(SET_NAMES[`${ds}/${lb}`], v.images, v.target, `${v.images} / ${v.target} · ${v.bursts} burst${v.bursts === 1 ? "" : "s"}`); }).join("")
     + (ds === "yogurt_detection" ? (() => { const v = IM.sets[iset];
-        return progressRow("With a label", v.labelled, Math.max(1, v.images), `${v.labelled} / ${v.images} · ${v.no_yogurt} without cup`); })() : "");
+        return progressRow("With a label", v.labelled, Math.max(1, v.images), `${v.labelled} / ${v.images} · ${v.no_cup} without cup`)
+          + progressRow("With 2+ cups", v.several, Math.max(1, Math.round(v.labelled / 3)), `${v.several} pictures · ${v.cups} boxes in all`); })() : "");
   if (ds === "yogurt_detection") {
     const v = IM.sets[iset], left = v.images - v.labelled;
     $("i-labelling").innerHTML = left
@@ -1832,9 +1922,10 @@ function renderGrid() {
   $("ib-grid").innerHTML = IMGS.map((im, i) => {
     let mark = "";
     if (ds === "yogurt_detection") {
-      if (Array.isArray(im.box)) { const [x1, y1, x2, y2] = im.box;
-        mark = `<span class="bx" style="left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%"></span>`; }
-      else mark = im.box === "none" ? `<span class="bd">no yogurt</span>` : `<span class="bd un">no label yet</span>`;
+      if (Array.isArray(im.box)) mark = im.box.map(([x1, y1, x2, y2]) =>
+        `<span class="bx" style="left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%"></span>`).join("")
+        + (im.box.length > 1 ? `<span class="bd">${im.box.length} cups</span>` : "");
+      else mark = im.box === "none" ? `<span class="bd">no cup</span>` : `<span class="bd un">no label yet</span>`;
     }
     return `<div class="tile${picked.has(im.name) ? " on" : ""}" data-i="${i}"><img loading="lazy" src="${imgUrl(burst, im, true)}" alt="">
       ${mark}<input type="checkbox" ${picked.has(im.name) ? "checked" : ""} aria-label="Select ${esc(im.name)}"><span class="n">${esc(im.name.replace(/\.jpg$/, ""))}</span></div>`;
@@ -1888,9 +1979,12 @@ async function afterImageChange(left) {
   if (!$("dlg-image").hidden) { ivIndex = Math.min(ivIndex, IMGS.length - 1); showViewerImage(); }
 }
 
-// picture viewer, and the box editor for the detector
-let ivIndex = 0, ivBox = null, ivKind = null, ivDrag = null, ivToken = 0;
+// picture viewer, and the box editor for the detector: one box around EVERY cup in the picture (a cup left without
+// a box is taught to the detector as "not a cup"). Drag to add a box, click one to select it, X removes it.
+let ivIndex = 0, ivBoxes = [], ivKind = null, ivSel = -1, ivDrag = null, ivDraft = null, ivToken = 0;
 function openViewer(i) { ivIndex = i; if ($("dlg-image").hidden) openDialog("dlg-image"); showViewerImage(); }
+const savedBoxes = im => Array.isArray(im?.box) ? im.box.map(b => [...b]) : [];
+const savedKind = im => Array.isArray(im?.box) ? "saved" : im?.box === "none" ? "none" : null;
 async function showViewerImage() {
   const im = IMGS[ivIndex];
   if (!im) { closeDialog("dlg-image"); return; }
@@ -1901,43 +1995,62 @@ async function showViewerImage() {
   $("iv-img").src = imgUrl(burst, im, false);
   $("iv-tools").hidden = !det;
   $("iv-stage").classList.toggle("draw", det);
-  ivBox = Array.isArray(im.box) ? im.box : null;
-  ivKind = Array.isArray(im.box) ? "saved" : im.box === "none" ? "none" : null;
-  drawIvBox();
-  if (det && im.box == null && IM.detector) {  // let the loaded detector suggest a box
+  ivBoxes = savedBoxes(im); ivKind = savedKind(im); ivSel = -1; ivDraft = null;
+  drawIvBoxes();
+  if (det && im.box == null && IM.detector) {  // let the loaded detector suggest a box for each cup it sees
     try { const r = await get(`/api/lab/images/propose/${enc(burst)}/${enc(im.name)}`);
-      if (token === ivToken && ivKind === null && r.box) { ivBox = r.box; ivKind = "suggested"; drawIvBox(); } } catch {}
+      if (token === ivToken && ivKind === null && r.boxes.length) { ivBoxes = r.boxes; ivKind = "suggested"; drawIvBoxes(); } } catch {}
   }
 }
-function drawIvBox() {
-  const b = $("iv-box");
-  b.hidden = !ivBox;
-  if (ivBox) { const [x1, y1, x2, y2] = ivBox;
-    Object.assign(b.style, {left:x1 * 100 + "%", top:y1 * 100 + "%", width:(x2 - x1) * 100 + "%", height:(y2 - y1) * 100 + "%"}); }
-  b.classList.toggle("sug", ivKind === "suggested");
-  $("iv-status").textContent = {saved:"Box saved. Drag to redraw it.", none:"Labelled: no yogurt in this picture.",
-    suggested:"The detector's guess is dashed: Save box if it fits, or drag a better one.", drawn:"Press Save box (Enter).",
-    null:"No label yet: drag a box around the cup, or press No yogurt (N)."}[ivKind];
-  $("iv-save").disabled = !ivBox || ivKind === "saved";
+function drawIvBoxes() {
+  const pct = ([x1, y1, x2, y2]) => `left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%`;
+  $("iv-boxes").innerHTML = ivBoxes.map((b, k) => `<div class="bx2${ivKind === "suggested" ? " sug" : ""}${k === ivSel ? " sel" : ""}" data-k="${k}" style="${pct(b)}"><i>${k + 1}</i></div>`).join("")
+    + (ivDraft ? `<div class="bx2 draft" style="${pct(ivDraft)}"></div>` : "");
+  const n = ivBoxes.length, cups = `${n} cup${n === 1 ? "" : "s"}`;
+  $("iv-status").textContent = {saved:`Saved: ${cups}. Drag to add a cup that was missed; click a box and press X to remove it.`,
+    none:"Labelled: no cup in this picture.",
+    suggested:`The detector's guess is dashed (${cups}): add any cup it missed, remove wrong boxes (click, X), then Save boxes.`,
+    drawn:`${cups} boxed: box every cup in the picture, then Save boxes (Enter).`,
+    null:"No label yet: drag a box around each cup, or press No cup (N)."}[ivKind];
+  $("iv-save").disabled = !n || ivKind === "saved";
+  $("iv-remove").disabled = !n;
 }
 const ivFrac = e => { const r = $("iv-img").getBoundingClientRect();
   return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
-$("iv-wrap").addEventListener("mousedown", e => { if (isDetector() && IMGS[ivIndex]) { ivDrag = ivFrac(e); e.preventDefault(); } });
+$("iv-wrap").addEventListener("mousedown", e => {
+  if (!(isDetector() && IMGS[ivIndex])) return;
+  e.preventDefault();
+  const hit = e.target.closest(".bx2[data-k]");
+  if (hit) { ivSel = Number(hit.dataset.k); drawIvBoxes(); return; }
+  ivDrag = ivFrac(e); ivSel = -1;
+});
 window.addEventListener("mousemove", e => { if (!ivDrag) return; const [x, y] = ivFrac(e);
-  ivBox = [Math.min(ivDrag[0], x), Math.min(ivDrag[1], y), Math.max(ivDrag[0], x), Math.max(ivDrag[1], y)]; ivKind = "drawn"; drawIvBox(); });
-window.addEventListener("mouseup", () => { if (ivDrag && ivBox && (ivBox[2] - ivBox[0] < 0.01 || ivBox[3] - ivBox[1] < 0.01)) {
-  const im = IMGS[ivIndex]; ivBox = Array.isArray(im?.box) ? im.box : null; ivKind = Array.isArray(im?.box) ? "saved" : im?.box === "none" ? "none" : null; drawIvBox(); }
-  ivDrag = null; });
-async function saveLabel(box) {
-  const im = IMGS[ivIndex]; if (!im) return;
-  try { await post("/api/lab/images/box", {burst, name:im.name, box}); }
-  catch (e) { toast("Label not saved", e.message, true); return; }
-  im.box = box; renderGrid(); refreshImageCounts();
-  if (box === null) { ivBox = null; ivKind = null; drawIvBox(); return; }
-  if ($("iv-auto").checked) return nextUnlabelled();
-  if (ivIndex < IMGS.length - 1) { ivIndex++; showViewerImage(); } else { ivKind = box === "none" ? "none" : "saved"; drawIvBox(); }
+  ivDraft = [Math.min(ivDrag[0], x), Math.min(ivDrag[1], y), Math.max(ivDrag[0], x), Math.max(ivDrag[1], y)]; drawIvBoxes(); });
+window.addEventListener("mouseup", () => {
+  if (ivDrag && ivDraft && ivDraft[2] - ivDraft[0] >= 0.01 && ivDraft[3] - ivDraft[1] >= 0.01) {
+    ivBoxes.push(ivDraft); ivSel = ivBoxes.length - 1;
+    if (ivKind !== "suggested") ivKind = "drawn";
+  }
+  if (ivDrag) { ivDrag = null; ivDraft = null; drawIvBoxes(); }
+});
+function removeIvBox() {
+  if (!ivBoxes.length) return;
+  ivBoxes.splice(ivSel >= 0 ? ivSel : ivBoxes.length - 1, 1); ivSel = -1;
+  if (ivKind === "saved" || ivKind === null) ivKind = "drawn";
+  if (!ivBoxes.length && ivKind !== "suggested") ivKind = savedKind(IMGS[ivIndex]) === "saved" ? "drawn" : null;
+  drawIvBoxes();
 }
-$("iv-save").onclick = () => ivBox && saveLabel(ivBox.map(v => Math.round(v * 1e4) / 1e4));
+async function saveLabel(label) {
+  const im = IMGS[ivIndex]; if (!im) return;
+  try { await post("/api/lab/images/box", {burst, name:im.name, box:label}); }
+  catch (e) { toast("Label not saved", e.message, true); return; }
+  im.box = label; renderGrid(); refreshImageCounts();
+  if (label === null) { ivBoxes = []; ivKind = null; ivSel = -1; drawIvBoxes(); return; }
+  if ($("iv-auto").checked) return nextUnlabelled();
+  if (ivIndex < IMGS.length - 1) { ivIndex++; showViewerImage(); } else { ivKind = savedKind(im); drawIvBoxes(); }
+}
+$("iv-save").onclick = () => ivBoxes.length && saveLabel(ivBoxes.map(b => b.map(v => Math.round(v * 1e4) / 1e4)));
+$("iv-remove").onclick = () => removeIvBox();
 $("iv-none").onclick = () => saveLabel("none");
 $("iv-clear").onclick = () => saveLabel(null);
 $("iv-prev").onclick = () => { if (ivIndex > 0) { ivIndex--; showViewerImage(); } };
@@ -1949,6 +2062,7 @@ function viewerKeys(e) {
   else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); $("iv-del").click(); }
   else if (isDetector() && e.key === "Enter") { e.preventDefault(); $("iv-save").click(); }
   else if (isDetector() && (e.key === "n" || e.key === "N")) { e.preventDefault(); $("iv-none").click(); }
+  else if (isDetector() && (e.key === "x" || e.key === "X")) { e.preventDefault(); removeIvBox(); }
 }
 async function startLabelling() {
   $("iv-auto").checked = true;
@@ -2160,7 +2274,8 @@ document.addEventListener("keydown", e => {
   if (openDialogs.length) return;
   if (view === "record") {
     const phase = S?.session?.open ? S.session.phase : null;
-    if (e.key === "ArrowRight" && ["positioning", "recording", "resetting"].includes(phase)) { e.preventDefault(); sessionAction("next"); }
+    if (e.key === "ArrowRight" && ["positioning", "policy_done", "recording", "resetting"].includes(phase)) { e.preventDefault(); sessionAction("next"); }
+    else if ((e.key === "t" || e.key === "T") && ["policy", "policy_done"].includes(phase)) { e.preventDefault(); sessionAction("takeover"); }
     else if (["ArrowLeft", "Delete", "Backspace"].includes(e.key) && phase === "recording") { e.preventDefault(); sessionAction("rerecord"); }
   } else if (view === "grasp" && D && cur !== null) {
     if (e.key === "ArrowRight") { e.preventDefault(); pauseVideo(); seekFrame(frame + 1); }

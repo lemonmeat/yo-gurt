@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yo-gurt</title>
 <style>
+  .cupstrip { display:flex; flex-wrap:wrap; gap:6px; padding:8px 10px; font-size:13px; }
+  .cupstrip:empty { display:none; }
+  .cupchip { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:999px; border:1px solid #374151; background:#111827; color:#e5e7eb; }
+  .cupchip i { width:10px; height:10px; border-radius:50%; flex:none; }
+  .cupchip.now, .cupchip.held { border-color:currentColor; font-weight:600; }
+  .cupchip.poured, .cupchip.unused { opacity:.55; }
+  .cupchip small { color:#9ca3af; }
   /* Same look as the Lab (Tailwind's gray scale on black, orange accent), in plain CSS. */
   :root { --g950:#030712; --g900:#111827; --g800:#1f2937; --g700:#374151; --g600:#4b5563; --g500:#6b7280;
           --g400:#9ca3af; --g300:#d1d5db; --g200:#e5e7eb; --orange:#f97316; --orange4:#fb923c; --red:#ef4444;
@@ -150,18 +157,25 @@
     <div id="detail"></div>
   </section>
 
-  <section class="card cam c6"><div class="head"><b>Base camera</b><span>who is talking, who gets the yogurt</span></div>
+  <section class="card cam c6"><div class="head"><b>Base camera</b><span>who is talking, who gets the drink</span></div>
     <img src="/video/base" alt="base camera"></section>
-  <section class="card cam c6"><div class="head"><b>Wrist camera</b><span>the yogurt and the gripper</span></div>
-    <img src="/video/wrist" alt="wrist camera"></section>
+  <section class="card cam c6"><div class="head"><b>Wrist camera</b><span>the cups and the gripper</span></div>
+    <img src="/video/wrist" alt="wrist camera">
+    <div class="cupstrip" id="cupstrip" aria-label="The cups, left to right"></div></section>
 
   <section class="card pad c5">
     <div class="ctitle">Stand in for a model</div>
     <p class="hint">Each button gives the answer a model would; it is live only in the state that waits for it.</p>
     <div class="row"><button class="btn" data-signal="wake" data-in="IDLE">Wake (“Yo, gurt”)</button></div>
-    <div class="row"><input type="text" id="command" placeholder="Type a command, e.g. give him the yogurt">
-      <button class="btn" id="send" data-in="IDLE LISTEN"><svg class="i s"><use href="#i-send"/></svg>Send</button></div>
-    <div class="row"><button class="btn" data-signal="found" data-in="CHECK">Yogurt centred</button>
+    <div class="row"><input type="text" id="command" placeholder="Type an order, e.g. a mocha for him">
+      <button class="btn" id="send" data-in="IDLE LISTEN ASK"><svg class="i s"><use href="#i-send"/></svg>Send</button></div>
+    <div class="row"><input type="text" id="layout" placeholder="Which cup has what, e.g. milk on the left, then coffee">
+      <button class="btn" id="send-layout" data-in="IDLE ASK"><svg class="i s"><use href="#i-send"/></svg>Send</button>
+      <button class="btn" id="forget-layout">Forget layout</button></div>
+    <div class="row"><button class="btn" data-signal="cup_here" data-in="SURVEY">Cup here</button>
+      <button class="btn" data-signal="cups_done" data-in="SURVEY">Cups done</button>
+      <button class="btn" data-signal="poured" data-in="POUR">Poured</button></div>
+    <div class="row"><button class="btn" data-signal="found" data-in="CHECK">Cup centred</button>
       <button class="btn" data-signal="grasped" data-in="GRASP">Grasp done</button>
       <button class="btn" data-signal="held" data-value="true" data-in="VERIFY">Held</button>
       <button class="btn" data-signal="held" data-value="false" data-in="VERIFY">Not held</button>
@@ -248,6 +262,9 @@ document.querySelectorAll("[data-signal]").forEach(b => b.onclick = () =>
   post("/api/signal", {name:b.dataset.signal, value:b.dataset.value === undefined ? true : b.dataset.value === "true"}).catch(() => {}));
 $("send").onclick = () => { const v = $("command").value.trim(); if (v) post("/api/signal", {name:"command", value:v}).catch(() => {}); };
 $("command").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
+$("send-layout").onclick = () => { const v = $("layout").value.trim(); if (v) post("/api/signal", {name:"layout", value:v}).catch(() => {}); };
+$("layout").addEventListener("keydown", e => { if (e.key === "Enter") $("send-layout").click(); });
+$("forget-layout").onclick = () => post("/api/layout/forget").catch(() => {});
 $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toast(j.error); }).catch(() => {});
 $("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies(); loadDetectors(); }).catch(() => {});
 
@@ -292,6 +309,13 @@ $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 // ---- status rendering ----
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const who = p => p ? `${p.id === null ? "voice only" : "face #" + p.id} at pan ${p.pan > 0 ? "+" : ""}${p.pan}°` : "—";
+// The cups, coloured as on the camera overlays (overlay.CUP_COLOURS).
+const CUP_COLOURS = {coffee:"#f97316", milk:"#ffffff", sugar:"#38bdf8", chocolate:"#f472b6", target:"#f59e0b", unknown:"#9ca3af"};
+const CUP_ROLES = {now:"now", held:"held", poured:"poured", unused:"not needed"};
+const cupName = t => (t.what === "target" ? "TARGET" : esc(t.what)) + (t.guessed ? " (guessed)" : "");
+function renderCups(tags) {
+  setHTML($("cupstrip"), tags.map(t => `<span class="cupchip ${t.role}" style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:#e5e7eb">${t.k + 1} ${cupName(t)}</span>${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</span>`).join(""));
+}
 const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` class="${cls}"` : ""}>${v}</td></tr>`).join("");
 
 function render() {
@@ -308,10 +332,15 @@ function render() {
   if ($("detector-note").textContent !== "loading…") $("detector").disabled = !["IDLE", "SAFE_STOP"].includes(st);
 
   const r = S.request;
+  renderCups(S.scene.tags);
   setHTML($("request"), kv([["Heard", r.heard ? "“" + esc(r.heard) + "”" : "—"],
     ["Give it to", r.recipient_words !== null ? `“${esc(r.recipient_words || "me")}” → the ${esc(r.target_role)}` : "—"],
     ["Requester", who(r.requester)], ["Others in view", r.others.length ? r.others.map(who).join("; ") : "—"],
-    ["Hand-off target", who(r.target)], ["Yogurt found at", r.yogurt_pan === null ? "—" : `pan ${r.yogurt_pan.toFixed(0)}°`],
+    ["Hand-off target", who(r.target)],
+    ["Drink", r.want ? `${esc(r.drink)}: ` + Object.entries(r.want).filter(([, v]) => v !== "none").map(([k, v]) => `${esc(v)} ${esc(k)}`).join(", ") : "—"],
+    ["Cups (left → right)", S.scene.tags.length ? S.scene.tags.map(t => `${cupName(t)} @ ${t.pan.toFixed(0)}°`).join(", ") : (S.scene.layout ? `said: “${esc(S.scene.layout)}”` : "— (will ask)")],
+    ["Plan", r.plan ? r.plan.pours.map((s, k) => `${k < r.step ? "✓ " : k === r.step ? "▶ " : ""}${esc(s.level)} ${esc(s.ingredient)}`).join(" → ") + ` → hand over cup ${r.plan.target + 1}${r.plan.target_guessed ? " (guessed)" : ""}` : "—"],
+    ["Cup locks", S.arm.locks.pitch === null && S.arm.locks.roll === null ? "off" : `pitch ${S.arm.locks.pitch?.toFixed(1) ?? "free"}° (now ${S.arm.locks.pitch_now.toFixed(1)}°), roll ${S.arm.locks.roll?.toFixed(0) ?? "free"}°`],
     ["Grasp attempts", r.attempts]]));
 
   const cls = v => /retrain/.test(v) ? "warn" : /^(ok|ready)/.test(v) ? "ok" : /^(missing|loading|not configured)/.test(v) ? "warn" : /:\/\//.test(v) ? "" : "bad";

@@ -1,4 +1,8 @@
-# Grasp verification: is the yogurt in the gripper?
+# Grasp verification: is the cup in the gripper?
+
+While making a drink, Verify does not use this model: the cup stays level where it was grasped, and the
+gripper's position decides (stopped part-shut, `cups.held_pct`; the operator's Held / Not held overrides).
+This model judges grasps without a recipe (Check with no plan, the autopilot), lifted to the survey pose.
 
 After the grasp, the arm lifts to the Verify pose (the `survey` pose, gripper left as it is) and
 this model looks at the wrist picture: `held` or `empty`. `empty` sends the robot back to Check.
@@ -14,7 +18,7 @@ and the robot page says the model needs retraining if `gripper_box` changes afte
 The pictures must be taken in the Verify pose, which the robot reaches by itself. The buttons under
 "Put the arm in place" step it there:
 
-1. **Idle**, then **Start a request**, **Yogurt centred**, grasp with the leader arm or by hand, and
+1. **Idle**, then **Look for a cup**, **Cup centred**, grasp with the leader arm or by hand, and
    **Grasp done**.
 2. The robot lifts and waits in **Verify**. While it waits, choose the label, press **Start saving**,
    and vary the scene for 10–15 s (turn the cup slightly in the jaws, change the light, move things

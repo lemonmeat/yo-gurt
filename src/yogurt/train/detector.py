@@ -1,13 +1,13 @@
-"""The yogurt-cup detector for the wrist camera.
+"""The cup detector for the wrist camera (it finds every cup on the table: Survey maps them, Check centres one).
 
     uv run python -m yogurt.train.detector pretrained   # ready-made: COCO YOLO11s, its "cup"/"bowl" classes
     uv run python -m yogurt.train.detector train        # fine-tune on the boxes drawn in the UI
     uv run python -m yogurt.train.detector preview      # live wrist camera + detector; nothing else needed
     uv run --no-sync python -m yogurt.train.detector hailo   # compile for the Pi's AI HAT+ 2 (x86 Linux only)
 
-`pretrained` needs no data but is only a starting point: it was never shown a yogurt cup as such and
-also fires on mugs and glasses. `train` reads data/yogurt_detection/images/**.jpg with the matching
-labels/**.txt (YOLO format, written by the UI's box-drawing panel) and learns one class, "yogurt".
+`pretrained` needs no data but is only a starting point: it was never shown your cups through this lens and
+also fires on bowls and glasses. `train` reads data/yogurt_detection/images/**.jpg with the matching
+labels/**.txt (YOLO format, one line per cup, written by the Lab's box-drawing panel) and learns one class, "cup".
 Both write models/yogurt_detector.onnx (16:9 input, boxes already filtered inside the model).
 
 `hailo` compiles the same weights to models/yogurt_detector.hef for the AI HAT+ 2 (Hailo-10H). It
@@ -78,12 +78,17 @@ def train(cfg, epochs: int) -> None:
 
     images = sorted(f for f in (DATA / "images").rglob("*.jpg")
                     if (DATA / "labels" / f.relative_to(DATA / "images")).with_suffix(".txt").exists())
-    with_cup = sum(1 for f in images
-                   if (DATA / "labels" / f.relative_to(DATA / "images")).with_suffix(".txt").read_text().strip())
-    print(f"{len(images)} labelled images, {with_cup} of them with a yogurt cup")
+    cups = [len((DATA / "labels" / f.relative_to(DATA / "images")).with_suffix(".txt").read_text().split()) // 5
+            for f in images]   # YOLO: five numbers per box
+    with_cup, several = sum(n > 0 for n in cups), sum(n > 1 for n in cups)
+    print(f"{len(images)} labelled images: {with_cup} with a cup ({sum(cups)} boxes, {several} pictures with 2+ cups), "
+          f"{len(images) - with_cup} with none")
     if with_cup < 50:
-        raise SystemExit("Too few: label at least 50 images that contain the cup "
+        raise SystemExit("Too few: label at least 50 images that contain a cup "
                          "(see data/yogurt_detection/README.md).")
+    if several < with_cup // 4:
+        print("Note: the robot sees several cups side by side; label more pictures with 2+ cups in them, every cup "
+              "boxed, or it may merge neighbours into one box or miss the second.")
     # Hold out whole capture sessions: frames from one burst look alike.
     sessions = sorted({f.parent for f in images})
     random.Random(0).shuffle(sessions)
@@ -93,7 +98,7 @@ def train(cfg, epochs: int) -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     (WORK / "train.txt").write_text("\n".join(map(str, training)))
     (WORK / "val.txt").write_text("\n".join(map(str, val)))
-    (WORK / "data.yaml").write_text(f"train: {WORK / 'train.txt'}\nval: {WORK / 'val.txt'}\nnames:\n  0: yogurt\n")
+    (WORK / "data.yaml").write_text(f"train: {WORK / 'train.txt'}\nval: {WORK / 'val.txt'}\nnames:\n  0: cup\n")
     model = YOLO(str(config.ROOT / "outputs" / BASE_WEIGHTS))
     result = model.train(data=str(WORK / "data.yaml"), epochs=epochs, imgsz=640, batch=16, project=str(WORK),
                          name="run", exist_ok=True, plots=False)

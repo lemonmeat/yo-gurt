@@ -1,8 +1,20 @@
-# Grasp demonstrations for the ACT policy
+# Demonstrations for the ACT policies: grasping a cup, pouring from it
 
-The policy sees the wrist picture and the six joint angles and outputs the next joint targets. It
-learns from demonstrations given with the leader arm. Each demonstration starts exactly where the
-real run will: the robot itself finds the cup and centres on it (Check), then hands control to you.
+Two policies learn from demonstrations given with the leader arm. Each sees the wrist picture and the
+six joint angles and outputs the next joint targets. The record dialog's first choice says which one a
+dataset is for; the Lab keeps it with the dataset (`kind.json`) and never mixes the two in a collection
+or a move.
+
+| | **Grasp a cup** (`models.act_grasp`) | **Pour from a held cup** (`models.act_pour`, `pour.mode: act`) |
+|---|---|---|
+| Starts | the survey pose, the cup nearest the middle centred by Check | an ingredient cup held upright near the target cup, put level at `pour.height_m` (where Carry leaves it) |
+| You show | grasping the cup **from the side** (gripper near horizontal), lifting it ~5 cm, holding still | moving the cup over the target cup and **tipping it with wrist roll** until it pours |
+| End Episode | once it is lifted and still | at the tip, as it starts to pour: the robot itself holds it there for as long as the amount needs (`pour.seconds`), then tips it back |
+| Wrist roll | **locked** (Keep wrist roll fixed): the robot never turns it while holding a cup | free: it is what pours |
+| Put on the table | 2–4 identical cups side by side: it must learn to take the middle one | the target cup, and the others where they would stand |
+
+Grasp datasets recorded before the coffee pivot (yogurt, from above) are not useful for the side grasp:
+start new ones.
 
 ## Once: set up the leader arm
 
@@ -46,6 +58,13 @@ episode start exactly where the real run does instead: Check finds and centres t
 4. After the last episode, put the cup down in the reset phase and press **Finish Session**. The arm
    then holds where it is (Safe Stop).
 
+**Pour takes** go the same way, with these differences: there is no Check. In the reset, grasp an
+ingredient cup with the leader arm (a dry stand-in such as rice is kinder to the electronics than liquid)
+and hold it upright near the target cup. With **Start each take level** ticked (the default), the robot
+then puts it level at `pour.height_m`, as its own Carry does, before you take over. Vary where the target
+cup stands relative to the gripper (a few cm and degrees either way), since Carry only gets it roughly
+right. End the take at the tip; do not hold the pour in the take, and do not tip back.
+
 Space (SAFE STOP) pauses the session: the take in progress is discarded and **Resume** starts that
 episode again (from where the arm is, or from Check). **Stop recording** ends the session early; everything saved so far is
 kept. Esc (KILL) also ends it and keeps what was saved. The dataset is only readable once a session
@@ -69,7 +88,33 @@ et al. 2017), so a trained policy recovers from its own small errors instead of 
   never leaves the clean path; too much and the demonstrations become a fight. Shoulder and elbow
   move the hand most per degree, so they get the smallest values.
 - DART only covers drift as large as the noise. For bigger failures of a trained policy, record
-  interventions (HG-DAgger) afterwards.
+  corrections (below).
+- Half the takes (the default) stay clean, so the policy also sees the motion undisturbed.
+
+## Corrections: the policy drives, you take over (HG-DAgger)
+
+Once a first policy is trained, the most useful data is no longer more clean demonstrations: it is
+what to do from the states **this policy** gets itself into, which no clean demonstration visits (the
+cube policy ignored the cube as soon as it started somewhere its demos never had). Tick
+**Corrections** in the record dialog (HG-DAgger, Kelly et al. 2019):
+
+1. Load the policy: for grasps choose it in the grasp model menu on the robot page; for pours set
+   `pour.mode: act` and `models.act_pour` and restart.
+2. Each take starts as usual (Check for grasps, level start for pours). Then **the policy drives**
+   (blue: POLICY DRIVING) while you hold the leader arm.
+3. The moment it goes wrong (heads for the wrong cup, hovers, misses, tips too early) press **Take
+   over** (T). The follower stops where it is; bring the leader to it (as at every start) and finish the
+   job yourself, then **End Episode**. Only your part is recorded, marked **CORRECTION**. If the policy
+   uses up the episode time it is taken over automatically.
+4. If it thinks it is done (the gripper stopped on the cup / the cup is tipped `pour.tilt_deg`), the arm
+   holds and asks: **Policy did it** (→) records nothing and counts the episode as done; **Take over**
+   if it is not right.
+
+The recording screen keeps score: how many runs needed no help. That share, over 10+ runs from
+marked spots, is the honest measure of a checkpoint; compare checkpoints with it rather than by
+training loss. Record corrections into a dataset of their own, never perturbed, and train on a
+collection of it plus the full demonstrations (fine-tune the same policy or train again on both). Take
+over early rather than late: a correction that starts from a mess you let get worse teaches the mess.
 
 ## Review and delete episodes (the Lab)
 
@@ -103,6 +148,11 @@ Under each episode's video:
 
 - **[ Trim start here** / **Trim end here ]** (keys `[` and `]`) keep only part of a take, from the
   frame on screen. Use it to cut the fumbling at the start or the drifting after the hold.
+- **Trim all to the grasp** (under the training command, grasp datasets) does that for every take you
+  have not trimmed by hand: it keeps from a quarter second before the leader first moves to half a
+  second after the arm is still with the gripper shut (lifted and held). Idle frames at the start teach
+  the policy to stand still; seconds of holding after the lift dilute the rest. Takes where it finds no
+  such moment are left alone. Look through a few, then update the cleaned copy.
   **Keep whole take** undoes it. The orange bar and the grey shading on the joint traces show what is kept.
 - **Disable** (key `D`) leaves a take out of training without deleting it. **Enable** brings it back.
 

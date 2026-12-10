@@ -3,7 +3,7 @@
 Everything lands under data/, in the layout the trainers in yogurt.train read back:
     data/wake_word/<label>/<time>[_phrase].wav
     data/<dataset>/<label>/<burst>/<n>.jpg            (one folder per Start/Stop burst)
-    data/yogurt_detection/labels/<burst>/<n>.txt      (the detector's boxes, mirroring images/)
+    data/yogurt_detection/labels/<burst>/<n>.txt      (the cup detector's boxes, one line per cup, mirroring images/)
 The trainers hold out whole bursts for validation, so bursts are moved and deleted as a whole or
 image by image, never renamed or merged. Grasp demonstrations are LeRobot datasets: see lab.py.
 """
@@ -207,15 +207,18 @@ def _label_file(image: Path) -> Path:
 
 
 def _box(image: Path):
-    """The detector label of a picture: [x1, y1, x2, y2] (fractions), "none" (no yogurt) or None (not labelled)."""
+    """The detector label of a picture: a list of boxes, one per cup, each [x1, y1, x2, y2] (fractions); "none" (no
+    cup in the picture) or None (not labelled). YOLO format, one line per cup, so a one-cup label reads as before."""
     label = _label_file(image)
     if not label.exists():
         return None
-    parts = label.read_text().split()
-    if len(parts) < 5:
-        return "none"
-    cx, cy, w, h = (float(v) for v in parts[1:5])
-    return [round(cx - w / 2, 4), round(cy - h / 2, 4), round(cx + w / 2, 4), round(cy + h / 2, 4)]
+    boxes = []
+    for line in label.read_text().splitlines():
+        parts = line.split()
+        if len(parts) >= 5:
+            cx, cy, w, h = (float(v) for v in parts[1:5])
+            boxes.append([round(cx - w / 2, 4), round(cy - h / 2, 4), round(cx + w / 2, 4), round(cy + h / 2, 4)])
+    return boxes or "none"
 
 
 def image_sets() -> dict:
@@ -228,9 +231,11 @@ def image_sets() -> dict:
             entry = {"images": sum(len(list(b.glob("*.jpg"))) for b in bursts), "bursts": len(bursts),
                      "target": TARGETS[f"{dataset}/{label}"]}
             if dataset == "yogurt_detection":
-                boxes = [_box(i) for b in bursts for i in b.glob("*.jpg")]
-                entry["labelled"] = sum(b is not None for b in boxes)
-                entry["no_yogurt"] = sum(b == "none" for b in boxes)
+                labels = [_box(i) for b in bursts for i in b.glob("*.jpg")]
+                entry["labelled"] = sum(b is not None for b in labels)
+                entry["no_cup"] = sum(b == "none" for b in labels)
+                entry["cups"] = sum(len(b) for b in labels if isinstance(b, list))          # boxes drawn in all
+                entry["several"] = sum(isinstance(b, list) and len(b) > 1 for b in labels)  # pictures with 2+ cups
             out[f"{dataset}/{label}"] = entry
     return out
 
@@ -257,7 +262,7 @@ def burst_images(dataset: str, label: str, burst: str) -> list[dict]:
     for i in sorted(folder.glob("*.jpg")):
         entry = {"name": i.name, "v": i.stat().st_mtime_ns}
         if dataset == "yogurt_detection":
-            entry["box"] = _box(i)
+            entry["box"] = _box(i)   # list of boxes, "none" or None
         out.append(entry)
     return out
 
@@ -333,21 +338,29 @@ def next_unlabelled() -> tuple[str, str] | None:
 
 
 def save_box(burst: str, name: str, box) -> None:
-    """box = [x1, y1, x2, y2] as fractions of the picture, "none" for 'no yogurt here', None to forget the label.
+    """The label of one picture: a list of boxes, one around every cup in it, each [x1, y1, x2, y2] as fractions of
+    the picture (a single [x1, y1, x2, y2] is one box); "none" for 'no cup here'; None to forget the label.
 
-    Written in YOLO format (class cx cy w h); an empty file marks a picture with no yogurt.
+    Written in YOLO format (class cx cy w h, one line per cup); an empty file marks a picture with no cup. Every cup in
+    the picture needs its box: one left out is taught to the detector as "not a cup".
     """
     label = _label_file(image_file("yogurt_detection", "images", burst, name))
     if box is None:
         label.unlink(missing_ok=True)
         return
-    label.parent.mkdir(parents=True, exist_ok=True)
-    if box == "none":
+    if box == "none" or box == []:
+        label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("")
         return
-    if not (isinstance(box, list) and len(box) == 4):
-        raise ValueError("a box is [x1, y1, x2, y2]")
-    x1, y1, x2, y2 = (min(max(float(v), 0.0), 1.0) for v in box)
-    if abs(x2 - x1) < 0.005 or abs(y2 - y1) < 0.005:
-        raise ValueError("that box is too small: drag around the whole cup")
-    label.write_text(f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {abs(x2 - x1):.6f} {abs(y2 - y1):.6f}\n")
+    boxes = [box] if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box) \
+        else box
+    if not (isinstance(boxes, list) and all(isinstance(b, list) and len(b) == 4 for b in boxes)):
+        raise ValueError("a label is a list of boxes, each [x1, y1, x2, y2]")
+    lines = []
+    for b in boxes:
+        x1, y1, x2, y2 = (min(max(float(v), 0.0), 1.0) for v in b)
+        if abs(x2 - x1) < 0.005 or abs(y2 - y1) < 0.005:
+            raise ValueError("a box is too small: drag around the whole cup")
+        lines.append(f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {abs(x2 - x1):.6f} {abs(y2 - y1):.6f}")
+    label.parent.mkdir(parents=True, exist_ok=True)
+    label.write_text("\n".join(lines) + "\n")

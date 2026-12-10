@@ -48,6 +48,7 @@ models:
   grasp_verify: models/grasp_verify.onnx
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp/040000/pretrained_model/
+  act_pour: models/act_pour/pretrained_model/   # pour.mode act: the pour policy (Lab → pour demonstrations)
   act_device: cpu
   voice: models/piper/en_US-lessac-medium.onnx   # Piper voice for spoken replies (+ its .onnx.json)
 

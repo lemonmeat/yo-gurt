@@ -21,6 +21,7 @@ from . import collect, config, lab, overlay
 from .arm import JOINTS, Arm
 from .audio import Mic
 from .cameras import Camera
+from . import fsm
 from .fsm import STATES, Brain
 
 log = logging.getLogger("yogurt.app")
@@ -125,7 +126,16 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "recipient_words": r.command.recipient_words if r.command else None,
                 "requester": person(r.requester), "others": [person(p) for p in r.others],
                 "target": person(r.target), "yogurt_pan": r.yogurt_pan, "attempts": r.attempts,
+                "drink": r.command.drink if r.command else None, "want": r.want,
+                "plan": None if r.plan is None else {
+                    "pours": [{"ingredient": i, "level": lv, "cup": k} for i, lv, k in r.plan.pours],
+                    "target": r.plan.target, "target_guessed": r.plan.target_guessed, "skipped": r.plan.skipped},
+                "step": r.step, "done": r.done,
             },
+            "scene": {"layout": brain.scene.layout.text if brain.scene.layout else None,
+                      "mentions": brain.scene.layout.mentions if brain.scene.layout else [],
+                      "pans": [round(pan, 1) for pan in brain.scene.pans], "cups": brain.scene.cups,
+                      "tags": brain.cup_tags()},
             "faces": faces,
             "voice_pan": None if voice is None else round(voice, 1),
             "view": {k: v for k, v in brain.view.items() if isinstance(v, (int, float))},
@@ -175,6 +185,13 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 ap.paused, ap.fails_in_row = "", 0
             brain.say(f"autopilot {'started' if ap.enabled else 'stopped'} by the operator")
         return web.json_response(ap.status())
+
+    @routes.post("/api/layout/forget")
+    async def forget_layout(request):
+        """The cups were moved: forget which holds what, so the next order asks again."""
+        brain.scene = fsm.Scene()
+        brain.say("forgot which cup holds what (operator)")
+        return web.json_response({"ok": True})
 
     @routes.post("/api/signal")
     async def signal(request):
@@ -346,18 +363,15 @@ def make_app(cfg, brain: Brain) -> web.Application:
 
     @routes.get("/api/lab/images/propose/{burst}/{name}")
     async def lab_propose(request):
-        """The loaded detector's guess at the cup, drawn for the person to correct."""
+        """The loaded detector's guess at every cup, drawn for the person to correct."""
         if brain.detector is None:
-            return web.json_response({"box": None})
+            return web.json_response({"boxes": []})
         file = await find(collect.image_file, "yogurt_detection", "images", request.match_info["burst"],
                           request.match_info["name"])
         frame = cv2.imread(str(file))
-        found = await asyncio.to_thread(brain.detector.detect, frame, 0.1)
-        if not found:
-            return web.json_response({"box": None})
+        found = await asyncio.to_thread(brain.detector.detect, frame, cfg.check.confidence)
         h, w = frame.shape[:2]
-        x1, y1, x2, y2 = found[0].box
-        return web.json_response({"box": [x1 / w, y1 / h, x2 / w, y2 / h]})
+        return web.json_response({"boxes": [[d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h] for d in found]})
 
     @routes.get("/api/lab/images/{dataset}/{label}")
     async def lab_bursts(request):
@@ -429,10 +443,11 @@ def make_app(cfg, brain: Brain) -> web.Application:
     async def lab_datasets(request):
         return web.json_response({
             "datasets": await asyncio.to_thread(lab.list_datasets, recording()),
-            "defaults": {"task": cfg.grasp.task, "fps": cfg.grasp.fps,
+            "defaults": {"task": cfg.grasp.task, "pour_task": cfg.pour.task, "fps": cfg.grasp.fps,
                          "image": [cfg.grasp.image_width, cfg.grasp.image_height],
                          "dart_percent": round(cfg.dart.fraction * 100)},
             "name_rule": lab.NAME_RULE, "leader": cfg.leader.port, "detector": brain.detector is not None,
+            "policies": {"grasp": brain.policy is not None, "pour": brain.pour_policy is not None},
         })
 
     @routes.get("/api/lab/datasets/{name}")
@@ -548,6 +563,20 @@ def make_app(cfg, brain: Brain) -> web.Application:
             lab.LOCK.release()
         return web.json_response({"ok": True, "episode": index, **edit})
 
+    @routes.post("/api/lab/datasets/{name}/auto-trim")
+    async def lab_auto_trim(request):
+        """Trim every untrimmed grasp take to its grasp: the idle start and the long hold after the lift go."""
+        name = request.match_info["name"]
+        not_recording(name)
+        if not lab.LOCK.acquire(blocking=False):
+            raise RuntimeError("a dataset change is in progress: try again when it has finished")
+        try:
+            result = await asyncio.to_thread(lab.auto_trim, name)
+        finally:
+            lab.LOCK.release()
+        brain.say(f"Lab: trimmed {result['trimmed']} take(s) of {name} to the grasp ({result['seconds_cut']} s cut)")
+        return web.json_response({"ok": True, **result})
+
     @routes.post("/api/lab/datasets/{name}/export-clean")
     async def lab_export_clean(request):
         name = request.match_info["name"]
@@ -603,6 +632,10 @@ def make_app(cfg, brain: Brain) -> web.Application:
             brain.signal({"positioning": "found", "recording": "end_recording", "resetting": "end_reset"}[phase])
         elif action == "rerecord" and phase == "recording":
             brain.signal("rerecord")
+        elif action == "takeover" and phase in ("policy", "policy_done"):
+            brain.signal("take_over")
+        elif action == "next" and phase == "policy_done":
+            brain.signal("policy_fine")
         elif action == "resume" and phase == "paused":
             brain.go(brain.episode_start(), "recording resumed")
         else:

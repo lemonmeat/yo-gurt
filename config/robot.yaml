@@ -6,6 +6,8 @@ arm:
   rate_hz: 30
   speed_dps: 40           # scripted moves (deg/s)
   max_speed_dps: 150      # ceiling for anything streamed: ACT actions, leader teleop
+  carry_speed_dps: 30     # while a cup is held (Arm.lock_roll / lock_pitch): the fastest joint's speed ...
+  carry_accel_dps2: 60    # ... reached and shed at this rate, so the cup's contents do not slosh
   gripper_speed: 200      # % of travel per second
   limit_margin_deg: 3     # stay this far inside the calibrated joint range
   max_lead_deg: 15        # the command may lead the measured position by at most this much
@@ -45,17 +47,64 @@ talk:
   volume: 1.0
   echo_s: 0.4             # the microphones ignore this long after the robot stops talking (the room's echo)
   lines:
-    for_requester: Okay, getting the yogurt for you.
-    for_other: Okay, I'll bring the yogurt to {recipient}.
-    nobody_else: I can't see {recipient}, so I'll bring the yogurt to you.
-    not_a_request: Sorry, I can only fetch the yogurt.
+    for_requester: Okay, making {drink} for you.
+    for_other: Okay, I'll make {drink} for {recipient}.
+    nobody_else: I can't see {recipient}, so I'll make {drink} for you.
+    not_a_request: Sorry, I can only make drinks.
     not_heard: Sorry, I didn't catch that.
     cannot_understand: Sorry, I can't understand commands right now.
-    offer_requester: Here's your yogurt.
-    offer_other: Here's a yogurt for you. Someone asked me to bring it.
-    remind: Please take the yogurt from my hand.
+    ask_layout: Which cup has what? For example, the milk is on the left, then the coffee.
+    layout_unclear: Sorry, I didn't get which cup has what. Please say it again.
+    layout_noted: Got it.
+    layout_mismatch: Sorry, {why}. Which cup has what?
+    cannot_make: Sorry, I can't make that, because {why}.
+    making: Adding {ingredients}, in the cup {target}.{missing}
+    adding: Adding {level} {ingredient}.
+    offer_requester: Here's {drink}.
+    offer_other: Here's {drink} for you. Someone asked me to make it.
+    remind: Please take the cup from my hand.
     taken: Enjoy!
-    not_taken: Nobody took the yogurt, so I'll put it back.
+    not_taken: Nobody took the drink, so I'll put it down.
+
+# Drinks: each menu drink is how much of each ingredient goes in (little, normal, lots; left out: none). An order
+# can change any of them ("a latte with extra sugar"); "custom" is only the ingredients the order names.
+menu:
+  coffee: {coffee: normal}
+  latte: {coffee: little, milk: lots}
+  cappuccino: {coffee: normal, milk: normal}
+  mocha: {coffee: normal, milk: normal, chocolate: normal}
+  hot chocolate: {milk: lots, chocolate: normal}
+
+# The cups on the table all look the same: they are told apart by where they stand (Survey sweeps the table once).
+cups:
+  left_is: robot          # whose left "the milk is on the left" means: robot (seen from behind the arm) or person
+                          # (someone facing the robot across the table)
+  centre_band_deg: 15     # Survey counts a sighting only this near the picture's centre (the lens bends the edges)
+  same_cup_deg: 8         # sightings this close in pan are the same cup
+  min_looks: 3            # ... and a cup needs at least this many
+  find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
+  held_pct: [5, 45]       # Verify: the gripper stopped this far open = a cup between the jaws
+
+# Pouring (Carry, Pour, Put back). Heights and reaches are the point between the jaw tips (kinematics.py).
+pour:
+  mode: scripted          # scripted: Pour turns wrist_roll by tilt_deg. act: the pour policy (models.act_pour) moves the
+                          # cup over the target and tips it until roll is tilt_deg over, then the same timed hold
+  task: Pour into the cup.   # task string stored with pour demonstrations
+  duration_s: 20          # act: the most the pour policy may take to tip the cup
+  order: [coffee, chocolate, milk, sugar]   # pouring order
+  carry_height_m: 0.20    # carried this high, above the other cups
+  height_m: 0.18          # held this high over the target cup to pour
+  reach_m: null           # how far out the target cup stands; null: as far out as the cup being poured stood
+  pan_offset_deg: 0       # turn this much past the target cup, so the cup's lip, not the gripper, is over it
+  tilt_deg: 100           # wrist_roll turned by this much to tip the cup ...
+  roll_sign: 1            # ... this way (+1: wrist_roll up)
+  tilt_speed_dps: 40
+  retreat_m: 0.06         # after letting go, draw the jaws back this far along the gripper before lifting
+  seconds:                # how long the cup stays tipped, per ingredient and amount (measure with each one)
+    coffee: {little: 1.0, normal: 2.0, lots: 3.0}
+    milk: {little: 1.0, normal: 2.0, lots: 3.0}
+    chocolate: {little: 1.0, normal: 2.0, lots: 3.0}
+    sugar: {little: 0.7, normal: 1.4, lots: 2.0}
 
 wake:
   threshold: null         # null = use the threshold saved with the trained model
@@ -80,7 +129,7 @@ check:
   pan_sign: 1             # +1: a cup on the right of the wrist picture needs a larger pan angle
 
 grasp:
-  task: Grab the yogurt cup.   # task string stored with the demonstrations
+  task: Grab the cup in the middle of the picture.   # task string stored with grasp demonstrations
   fps: 30
   duration_s: 25          # how long the ACT policy runs before Verify (each re-plan pauses ~3-4 s on the Pi CPU)
   closed_below: 35        # gripper % under which the hand counts as closed around the cup
@@ -148,7 +197,8 @@ grasp:
 # DART: while recording grasp demonstrations, some takes send the follower leader + smooth noise but
 # save the clean leader pose as the action, so the policy learns to recover from drift (data/grasp_act).
 dart:
-  fraction: 1.0           # default share of takes that are perturbed (the Lab's form can change it)
+  fraction: 0.5           # default share of takes that are perturbed (the Lab's form can change it); half stay
+                          # clean, so the policy also sees the motion undisturbed. Corrections are never perturbed.
   tau_s: 0.8              # how slowly the offset wanders (Ornstein-Uhlenbeck time constant)
   smooth_s: 0.3           # low-pass on the offset, so it glides instead of stepping each frame
   max_sigmas: 2.0         # never more than this many sigma_deg off

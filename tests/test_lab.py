@@ -230,6 +230,94 @@ def make_dataset(cfg, name, lengths):
     dataset.finalize()
 
 
+def test_a_correction_session_records_only_the_takeover(monkeypatch, data):
+    """HG-DAgger: the policy drives each take; Take over records the operator's part only (marked a correction),
+    and a run the policy finishes by itself records nothing but counts towards its score."""
+    from yogurt import fsm
+
+    finishes = iter([False, True])   # the first run never finishes (taken over), the second does
+
+    class Finished:
+        def __init__(self):
+            self.done = next(finishes)
+
+        def add(self, position, command):
+            return self.done
+
+    monkeypatch.setattr(fsm, "HeldRule", Finished)
+
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.cfg.leader["port"] = "fake"
+        brain.wrist = GreyCamera()
+        monkeypatch.setattr(lab, "open_feetech", lambda kind, port, calibration: FakeLeader(brain.arm))
+
+        class Policy:   # stands still where it is, gripper open: the operator has to take over
+            runs = 0
+
+            def reset(self, frame, pan):
+                Policy.runs += 1
+
+            def act(self, frame, joints):
+                return {**joints, "gripper": 50.0}
+
+        async with TestClient(TestServer(make_app(brain.cfg, brain))) as client:
+            async def post(path, body):
+                response = await client.post(path, json=body, headers=AUTH)
+                return response.status, await response.json()
+
+            async def phase(name):
+                for _ in range(500):
+                    status = (await (await client.get("/api/status", headers=AUTH)).json())["session"]
+                    if status.get("phase") == name:
+                        return status
+                    await asyncio.sleep(0.02)
+                raise AssertionError(f"stuck in {brain.session_status().get('phase')} ({brain.detail}), not {name}")
+
+            async def press(action, seen):
+                status, reply = await post("/api/lab/session", {"action": action, "phase": seen})
+                assert status == 200, reply
+
+            settings = {"dataset": "fixes", "new": True, "num_episodes": 2, "episode_time_s": 5, "reset_time_s": 0,
+                        "correct": True, "dart_percent": 100}
+            status, reply = await post("/api/lab/record", settings)
+            assert status == 400 and "no grasp policy" in reply["error"]
+            brain.policy = Policy()
+            assert (await post("/api/lab/record", settings))[0] == 200
+
+            await phase("policy")
+            await asyncio.sleep(0.3)
+            await press("takeover", "policy")
+            await phase("recording")             # the leader already matches the follower
+            await asyncio.sleep(0.4)
+            await press("next", "recording")
+            status = await phase("resetting")
+            assert status["saved"] == 1 and status["takeovers"] == 1 and status["dart_fraction"] == 0
+            await press("next", "resetting")
+            await phase("policy_done")            # the policy thinks it has the cup
+            await press("next", "policy_done")    # "Policy did it": nothing recorded
+            status = await phase("resetting")
+            assert (status["saved"], status["fine"], status["policy_runs"], status["done"]) == (1, 1, 2, True)
+            await press("next", "resetting")
+            for _ in range(500):   # the summary is written once the dataset is finalised
+                if brain.session.last is not None:
+                    break
+                await asyncio.sleep(0.02)
+            assert brain.session.last["saved"] == 1 and brain.session.last["fine"] == 1 and Policy.runs == 2
+
+    asyncio.run(scenario())
+    described = lab.describe("fixes")
+    assert described["total_episodes"] == 1 and described["corrected_episodes"] == 1
+    assert described["episodes"][0]["corrected"] and not described["episodes"][0]["perturbed"]
+
+    # Trim to the grasp: still, open, shut, lift, hold. Keeps from just before moving to half a second of stillness.
+    fps, names = 30, ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+    steps = [[0, 0, 0, 0, 0, 0]] * 30 + [[i, 0, 0, 0, 0, 30] for i in range(30)] \
+        + [[30, 0, 0, 0, 0, 30 - 3 * i] for i in range(10)] + [[30, -i, 0, 0, 0, 0] for i in range(20)] \
+        + [[30, -20, 0, 0, 0, 0]] * 90
+    assert lab.grasp_span(np.array(steps, float), names, fps) == (25, 104)   # moves at 32; still from 89
+
+
 def test_episodes_can_be_browsed_and_deleted(monkeypatch, data):
     async def scenario():
         brain = make_brain(monkeypatch)
@@ -293,7 +381,7 @@ def test_episodes_can_be_moved_to_another_or_a_new_dataset(monkeypatch, data):
         make_dataset(brain.cfg, "slow", [10])
         info = data / "slow" / "meta" / "info.json"
         info.write_text(info.read_text().replace('"fps": 30', '"fps": 15'))
-        lab._write_perturbed(data / "grasps", [3])
+        lab._write_marks(data / "grasps", {"perturbed": [3]})
         lab.set_cleaning("grasps", 1, disabled=True)
         lab.set_cleaning("other", 0, trim=[2, 20])
 
@@ -351,7 +439,7 @@ def test_collections_combine_cleaned_datasets_without_copying_their_videos(monke
         make_dataset(brain.cfg, "slow", [10])
         info = data / "slow" / "meta" / "info.json"
         info.write_text(info.read_text().replace('"fps": 30', '"fps": 15'))
-        lab._write_perturbed(data / "a", [2])
+        lab._write_marks(data / "a", {"perturbed": [2]})
         lab.set_cleaning("a", 1, disabled=True)
         lab.set_cleaning("b", 0, trim=[2, 20])
 
@@ -501,15 +589,22 @@ def test_wake_clips_and_wrist_images_can_be_tidied(monkeypatch, data):
             def box(name, value):
                 return call("POST", "/api/lab/images/box", {"burst": det, "name": name, "box": value})
 
-            assert (await box("00000.jpg", [0.1, 0.2, 0.5, 0.6]))[0] == 200
+            # Every cup in a picture gets its own box; a single box (the old form) is one cup.
+            assert (await box("00000.jpg", [[0.1, 0.2, 0.3, 0.6], [0.5, 0.2, 0.7, 0.6]]))[0] == 200
             assert (await box("00001.jpg", "none"))[0] == 200
-            status, err = await box("00002.jpg", [0.1, 0.1, 0.1, 0.1])
+            status, err = await box("00002.jpg", [[0.1, 0.2, 0.3, 0.6], [0.1, 0.1, 0.1, 0.1]])
             assert status == 400 and "too small" in err["error"]
             assert (await call("GET", "/api/lab/images/next-unlabelled"))[1] == {"burst": det, "name": "00002.jpg"}
             _, shown = await call("GET", f"/api/lab/images/yogurt_detection/images/{det}")
-            assert [i["box"] for i in shown["images"]] == [[0.1, 0.2, 0.5, 0.6], "none", None]
+            assert [i["box"] for i in shown["images"]] == [[[0.1, 0.2, 0.3, 0.6], [0.5, 0.2, 0.7, 0.6]], "none", None]
             labels = root / "yogurt_detection" / "labels" / det
-            assert (labels / "00000.txt").read_text().split()[0] == "0" and (labels / "00001.txt").read_text() == ""
+            assert [line.split()[0] for line in (labels / "00000.txt").read_text().splitlines()] == ["0", "0"]
+            assert (labels / "00001.txt").read_text() == ""
+            assert (await box("00002.jpg", [0.1, 0.2, 0.5, 0.6]))[0] == 200
+            _, sets = await call("GET", "/api/lab/images")
+            assert {k: sets["sets"]["yogurt_detection/images"][k] for k in ("labelled", "no_cup", "cups", "several")} \
+                == {"labelled": 3, "no_cup": 1, "cups": 3, "several": 1}
+            assert (await box("00002.jpg", None))[0] == 200
             assert (await box("00001.jpg", None))[0] == 200
             assert not (labels / "00001.txt").exists()
             _, left = await call("POST", "/api/lab/images/delete", {"dataset": "yogurt_detection", "label": "images",

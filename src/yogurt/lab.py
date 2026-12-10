@@ -97,18 +97,60 @@ def _problem(path: Path, info: dict) -> str | None:
                 "dataset was finalised. It cannot be repaired; delete it.")
 
 
-DART_FILE = "dart.json"  # {"perturbed": [episode indices]}: which takes had DART noise (see dart.py)
+# What a dataset demonstrates, kept beside it in <dataset>/kind.json ({"kind": "pour"}). Datasets without the file
+# are grasp demonstrations (all of them were, before pouring). A kind's policy is used through its models entry.
+KIND_FILE = "kind.json"
+KINDS = {"grasp": {"model": "models.act_grasp", "what": "grasp a cup"},
+         "pour": {"model": "models.act_pour", "what": "pour from a held cup into another"}}
+
+
+def kind(path: Path) -> str:
+    try:
+        value = json.loads((path / KIND_FILE).read_text())["kind"]
+        return value if value in KINDS else "grasp"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "grasp"
+
+
+def _write_kind(path: Path, value: str) -> None:
+    if value != "grasp":
+        (path / KIND_FILE).write_text(json.dumps({"kind": value}))
+
+
+def _same_kind(a: Path, b: Path, a_name: str, b_name: str) -> None:
+    if kind(a) != kind(b):
+        raise ValueError(f"{b_name} holds {kind(b)} demonstrations and {a_name} {kind(a)} demonstrations: "
+                         "a policy learns one of them, so they are never mixed")
+
+
+# Marks on episodes, kept in dart.json and carried along when episodes are deleted, moved or copied:
+#   perturbed: takes with DART noise (see dart.py)
+#   corrected: corrections (HG-DAgger): the policy drove until the operator took over with the leader arm,
+#              and the take is only that takeover
+DART_FILE = "dart.json"
+MARKS = ("perturbed", "corrected")
+
+
+def marks(path: Path) -> dict[str, set[int]]:
+    try:
+        raw = json.loads((path / DART_FILE).read_text())
+    except (OSError, ValueError):
+        raw = {}
+    out = {}
+    for key in MARKS:
+        try:
+            out[key] = {int(i) for i in raw.get(key, [])}
+        except (TypeError, ValueError, AttributeError):
+            out[key] = set()
+    return out
 
 
 def perturbed(path: Path) -> set[int]:
-    try:
-        return set(json.loads((path / DART_FILE).read_text())["perturbed"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
+    return marks(path)["perturbed"]
 
 
-def _write_perturbed(path: Path, indices) -> None:
-    (path / DART_FILE).write_text(json.dumps({"perturbed": sorted(indices)}))
+def _write_marks(path: Path, m: dict) -> None:
+    (path / DART_FILE).write_text(json.dumps({key: sorted(m.get(key, ())) for key in MARKS}))
 
 
 # ---- cleaning: trims and disabled episodes ----------------------------------------------------
@@ -180,6 +222,63 @@ def set_cleaning(name: str, index: int, disabled=None, trim="keep") -> dict:
     return edits[index]
 
 
+def grasp_span(action: np.ndarray, names: list[str], fps: int) -> tuple[int, int] | None:
+    """The part of a grasp take worth learning, [start, end) in frames: from just before the leader first moves to
+    half a second after the arm is still again with the gripper shut on the cup (lifted and held). None when the
+    take has no such moment (the gripper never opened and shut, or the arm never stood still after): left as it is.
+
+    "Shut" is relative to how far that take opened (operators open the gripper anywhere from 20 to 90 %): the first
+    frame after the widest opening that is 70 % of the way back to the take's tightest grip.
+
+    Idle frames at the start teach the policy to stand still where it should start moving; seconds of holding after
+    the lift teach it nothing it needs (the robot's Verify takes over there) and dilute the rest."""
+    body = [i for i, n in enumerate(names) if n != "gripper"]
+    grip, arm = action[:, names.index("gripper")], action[:, body]
+    n, half = len(action), max(1, fps // 2)
+    moved = np.nonzero(np.abs(arm - arm[0]).max(axis=1) > 1.0)[0]   # degrees: the leader's own jitter is well under
+    start = max(0, int(moved[0]) - fps // 4) if len(moved) else 0
+    widest = int(np.argmax(grip))
+    tightest = float(grip[widest:].min())
+    if grip[widest] - tightest < 8:   # percent: it never really opened and shut
+        return None
+    shut = np.nonzero(grip[widest:] <= tightest + 0.3 * (grip[widest] - tightest))[0]
+    closed = widest + int(shut[0])
+    # after closing: the lift, then the first half-second in which no joint moves more than 1.5° (a hand on the
+    # leader never holds it stiller)
+    for t in range(closed + half, n - half + 1):
+        window = arm[t:t + half]
+        if (window.max(axis=0) - window.min(axis=0)).max() < 1.5:
+            end = t + half
+            return (start, end) if end - start >= half and (start, end) != (0, n) else None
+    return None
+
+
+def auto_trim(name: str) -> dict:
+    """Trim every grasp take of a dataset that has no trim yet to grasp_span. Pour takes end where the operator
+    ended them (at the tip), so they are left alone. Like every trim it is only stored in cleaning.json."""
+    path = dataset_dir(name)
+    info = _info(path)
+    if problem := _problem(path, info):
+        raise RuntimeError(problem)
+    _not_collection(name, path, "trim the takes in the datasets it is made of")
+    if kind(path) != "grasp":
+        raise ValueError("only grasp takes are trimmed automatically: a pour take ends where you ended it, at the tip")
+    edits, trimmed, kept, cut = cleaning(path), 0, 0, 0
+    for e in _episodes(path, info):
+        if (edits.get(e["index"]) or {}).get("trim"):
+            kept += 1   # trimmed by hand: never overridden
+            continue
+        trace = joints(name, e["index"])
+        span = grasp_span(np.asarray(trace["action"]), trace["names"], info["fps"])
+        if span is None:
+            kept += 1
+            continue
+        edits[e["index"]] = {**edits.get(e["index"], {}), "trim": list(span)}
+        trimmed, cut = trimmed + 1, cut + e["length"] - (span[1] - span[0])
+    _write_cleaning(path, edits)
+    return {"trimmed": trimmed, "left": kept, "seconds_cut": round(cut / info["fps"], 1)}
+
+
 def _link_or_copy(src: Path, dst: Path) -> None:
     """A hard link shares the bytes (instant, no extra disk). Deleting episodes from the source later
     writes new files and swaps folders, so a linked file is never changed under the copy."""
@@ -227,7 +326,8 @@ def _build(out: Path, parts: list[tuple[Path, dict, list[tuple[int, int, int]]]]
     per_chunk = info.get("chunks_size", 1000)
     tasks: dict[str, int] = {}
     videos: dict[tuple[str, Path, int, int], tuple[int, int]] = {}  # (camera, source, chunk, file): new (chunk, file)
-    new_rows, new_meta, all_stats, marks, total, schema, columns = [], [], [], [], 0, None, None
+    new_rows, new_meta, all_stats, total, schema, columns = [], [], [], 0, None, None
+    out_marks = {key: set() for key in MARKS}
 
     for path, src_info, episodes in parts:
         if not episodes:
@@ -244,7 +344,7 @@ def _build(out: Path, parts: list[tuple[Path, dict, list[tuple[int, int, int]]]]
         frames = pd.concat([pq.read_table(f, filters=[("episode_index", "in", sorted(wanted))]).to_pandas()
                             for f in data_files])
         by_episode = {i: f.sort_values("frame_index") for i, f in frames.groupby("episode_index")}
-        src_marks = perturbed(path)
+        src_marks = marks(path)
 
         for old_index, start, end in episodes:
             new_index = len(new_meta)
@@ -256,8 +356,9 @@ def _build(out: Path, parts: list[tuple[Path, dict, list[tuple[int, int, int]]]]
             part["index"] = np.arange(total, total + n)
             part["task_index"] = part["task_index"].map(task_index).astype(np.int64)
             new_rows.append(part)
-            if old_index in src_marks:
-                marks.append(new_index)
+            for key, marked in src_marks.items():
+                if old_index in marked:
+                    out_marks[key].add(new_index)
 
             stats = compute_episode_stats(
                 {k: np.stack(part[k].to_numpy()) if numeric[k]["shape"] != [1] else part[k].to_numpy()
@@ -302,8 +403,8 @@ def _build(out: Path, parts: list[tuple[Path, dict, list[tuple[int, int, int]]]]
     (out / "meta" / "info.json").write_text(json.dumps(
         {**info, "total_episodes": len(new_meta), "total_frames": total, "total_tasks": len(tasks),
          "splits": {"train": f"0:{len(new_meta)}"}}, indent=4))
-    if marks:
-        _write_perturbed(out, marks)
+    if any(out_marks.values()):
+        _write_marks(out, out_marks)
     return total
 
 
@@ -330,6 +431,7 @@ def export_clean(name: str) -> dict:
     out = staging / "new"
     try:
         total = _build(out, [(path, info, kept)])
+        _write_kind(out, kind(path))
         (out / "SOURCE.json").write_text(json.dumps(
             {"source": name, "episodes": [i for i, _, _ in kept],
              "trims": {str(i): edits[i]["trim"] for i, _, _ in kept if edits.get(i, {}).get("trim")}}, indent=1))
@@ -400,6 +502,8 @@ def _collection_parts(name: str, datasets) -> list[tuple[Path, dict, list[tuple[
         info = _info(path)
         if problem := _problem(path, info):
             raise RuntimeError(f"{d}: {problem}")
+        if parts:
+            _same_kind(parts[0][0], path, datasets[0], d)
         if parts and (differences := _mergeable(parts[0][1], info, d)):
             raise ValueError(f"{d} was recorded differently from {datasets[0]}, so they cannot be trained on together: "
                              + "; ".join(differences))
@@ -416,6 +520,7 @@ def _write_collection(name: str, datasets: list[str]) -> dict:
     out = staging / "new"
     try:
         total = _build(out, parts)
+        _write_kind(out, kind(parts[0][0]))
         (out / COLLECTION_FILE).write_text(json.dumps(
             {"datasets": datasets, "built": built,
              "episodes": [[d, i, a, b] for d, (_, _, episodes) in zip(datasets, parts) for i, a, b in episodes]},
@@ -555,7 +660,7 @@ def list_datasets(recording: str | None = None) -> list[dict]:
             out.append({"name": path.name, "episodes": 0, "frames": 0, "problem": f"Unreadable meta/info.json: {e}",
                         "modified": path.stat().st_mtime})
             continue
-        out.append({"name": path.name, "episodes": info.get("total_episodes", 0),
+        out.append({"name": path.name, "episodes": info.get("total_episodes", 0), "kind": kind(path),
                     "frames": info.get("total_frames", 0), "recording": path.name == recording,
                     "collection": is_collection(path),
                     "problem": None if path.name == recording else _problem(path, info),
@@ -569,6 +674,7 @@ def total_episodes() -> int:
 
 
 def train_command(name: str) -> str:
+    """The same ACT training for either kind of demonstration; KINDS says which models entry then uses it."""
     return (f"lerobot-train --dataset.repo_id={repo_id(name)} --dataset.root=data/grasp_act/{name} "
             f"--policy.type=act --policy.device=cuda --policy.push_to_hub=false "
             f"--output_dir=outputs/act_{name} --steps=60000 --batch_size=8 --wandb.enable=false")
@@ -585,25 +691,30 @@ def describe(name: str) -> dict:
             # changes whenever the dataset is rewritten: the browser adds it to video addresses
             "version": (path / "meta" / "info.json").stat().st_mtime_ns,
             "train_command": train_command(name),
+            # where the trained policy goes: lerobot-train writes outputs/act_<name>/checkpoints/<step>/pretrained_model
+            "kind": kind(path), "use_as": KINDS[kind(path)]["model"],
             "collection": collection_status(name),  # None unless this is a collection
             "in_collections": sorted(c for c, m in _collections().items() if name in m["datasets"])}
     problem = _problem(path, info)
     if problem:
         return {**base, "problem": problem, "episodes": []}
-    marked, edits = perturbed(path), cleaning(path)
+    all_marks, edits = marks(path), cleaning(path)
+    marked, corrected = all_marks["perturbed"], all_marks["corrected"]
     # a collection's episodes say where they come from: [dataset, episode, first frame, end frame]
     origins = (_manifest(path) or {}).get("episodes", [])
     episodes = []
     for e in _episodes(path, info):
         edit = edits.get(e["index"], {})
         start, end = _kept_range(edit, e["length"])
-        episodes.append({**e, "perturbed": e["index"] in marked, "disabled": bool(edit.get("disabled")),
+        episodes.append({**e, "perturbed": e["index"] in marked, "corrected": e["index"] in corrected,
+                         "disabled": bool(edit.get("disabled")),
                          "trim": edit.get("trim"), "kept_frames": end - start,
                          **({"source": origins[e["index"]]} if e["index"] < len(origins) else {})})
     usable = [e for e in episodes if not e["disabled"]]
     copy_info = root() / clean_name(name) / "meta" / "info.json"
     changed = [p for p in (path / CLEAN_FILE, path / "meta" / "info.json") if p.is_file()]
     return {**base, "problem": None, "episodes": episodes, "perturbed_episodes": len(marked),
+            "corrected_episodes": len(corrected),
             "cleaning": {"edited": bool(edits), "usable_episodes": len(usable),
                          "usable_frames": sum(e["kept_frames"] for e in usable),
                          "is_copy": name.endswith(CLEAN_SUFFIX), "copy": clean_name(name),
@@ -743,11 +854,12 @@ def _chosen(name: str, indices, total: int) -> list[int]:
 def _carry_notes(out: Path, sources: list[tuple[Path, dict[int, int]]]) -> None:
     """Give the dataset written in `out` the DART marks and cleaning edits of the episodes it took from each
     source folder, renumbered by that source's {old index: new index}."""
-    marks, edits = set(), {}
+    out_marks, edits = {key: set() for key in MARKS}, {}
     for src, renumber in sources:
-        marks |= {renumber[i] for i in perturbed(src) if i in renumber}
+        for key, marked in marks(src).items():
+            out_marks[key] |= {renumber[i] for i in marked if i in renumber}
         edits.update({renumber[i]: e for i, e in cleaning(src).items() if i in renumber})
-    _write_perturbed(out, marks)
+    _write_marks(out, out_marks)
     _write_cleaning(out, edits)
 
 
@@ -862,6 +974,7 @@ def move_episodes(name: str, indices: list[int], target: str, new: bool) -> dict
         target_info = _info(target_path)
         if problem := _problem(target_path, target_info):
             raise RuntimeError(f"{target}: {problem}")
+        _same_kind(target_path, path, target, name)
         if differences := _mergeable(target_info, info):
             raise ValueError(f"{target} was recorded differently, so these episodes cannot join it: "
                              + "; ".join(differences) + ". Move them into a new dataset instead.")
@@ -881,6 +994,7 @@ def move_episodes(name: str, indices: list[int], target: str, new: bool) -> dict
                            output_dir=result)
             notes.insert(0, (target_path, {i: i for i in range(before)}))
         _carry_notes(result, notes)
+        _write_kind(result, kind(path))
         if kept:
             _carry_notes(staging / "kept", [(path, {old: new_index for new_index, old in enumerate(kept)})])
         _swap_in(staging, [(result, target_path), (staging / "kept" if kept else None, path)])
@@ -916,7 +1030,10 @@ def settings(raw: dict, cfg) -> dict:
         return number_value(key.replace("_", " "), raw.get(key), low, high)
 
     name = check_name(raw.get("dataset"))
-    task = str(raw.get("task") or "").strip() or cfg.grasp.task
+    what = raw.get("kind", "grasp")
+    if what not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    task = str(raw.get("task") or "").strip() or (cfg.grasp.task if what == "grasp" else cfg.pour.task)
     new = bool(raw.get("new"))
     exists = (root() / name).exists()
     if new and exists:
@@ -928,15 +1045,34 @@ def settings(raw: dict, cfg) -> dict:
             raise RuntimeError(problem)
         _not_collection(name, path, "record into one of its datasets (or a new one, then add it to the collection)")
         _check_compatible(info, cfg)
+        if kind(path) != what:
+            raise ValueError(f"{name} holds {kind(path)} demonstrations, not {what}: record into another dataset")
     dart = raw.get("dart_percent", round(cfg.dart.fraction * 100))
     from_survey = raw.get("from_survey", False)
-    if not isinstance(from_survey, bool):
-        raise ValueError("from survey must be true or false")
-    return {"dataset": name, "new": new, "task": task[:200],
+    lock_roll = raw.get("lock_roll", what == "grasp")
+    level_start = raw.get("level_start", what == "pour")
+    correct = raw.get("correct", False)
+    if not all(isinstance(v, bool) for v in (from_survey, lock_roll, level_start, correct)):
+        raise ValueError("from survey, lock roll, level start and correct must be true or false")
+    if what == "pour" and (from_survey or lock_roll):
+        raise ValueError("a pour starts with the cup already in the gripper (not from the survey pose), and it is "
+                         "wrist_roll that tips it, so roll cannot be locked")
+    if what == "grasp" and level_start:
+        raise ValueError("level start is for pours: a grasp starts with the gripper empty")
+    return {"dataset": name, "new": new, "task": task[:200], "kind": what,
+            # Grasp: keep wrist_roll where it is, as the robot's own grasp does (Arm.lock_roll); the leader's roll
+            # is ignored and the recorded action carries the locked value.
+            "lock_roll": lock_roll,
+            # Pour: before each take the robot puts the held cup, level as it is, at pour.height_m (where Carry
+            # leaves it), so the takes start as the robot's own pours will.
+            "level_start": level_start,
             # True: each episode starts with Check (survey pose, find and centre the cup), as the robot's own
             # grasp does. False: it starts wherever the arm is, so takes can begin from any pose.
             "from_survey": from_survey,
-            "dart_fraction": number_value("dart percent", dart, 0, 100) / 100,
+            # Corrections (HG-DAgger): each take the trained policy drives first; Take over records only the
+            # operator's correction from where the policy went wrong (marked "corrected", never DART-perturbed).
+            "correct": correct,
+            "dart_fraction": 0.0 if correct else number_value("dart percent", dart, 0, 100) / 100,
             "num_episodes": number("num_episodes", 1, 200),
             "episode_time_s": number("episode_time_s", 3, 600),
             "reset_time_s": number("reset_time_s", 0, 600)}  # 0 = wait for "Start Next Episode"
@@ -992,6 +1128,7 @@ class Session:
         self.phase_id = 0  # counts phase changes, so the Lab plays each sound cue once
         self.phase_started = self.started = 0.0
         self.saved = 0
+        self.policy_runs = self.fine = self.takeovers = 0   # correction sessions: how the policy did
         self.created = False
         self.last: dict | None = None  # what the previous session achieved, for the Lab's summary
 
@@ -1021,6 +1158,7 @@ class Session:
                     dataset = LeRobotDataset.create(repo_id(s["dataset"]), self.cfg.grasp.fps,
                                                     features=features(self.cfg), root=path, robot_type=ROBOT_TYPE,
                                                     use_videos=True, image_writer_threads=4, **WRITE_OPTIONS)
+                    _write_kind(path, s.get("kind", "grasp"))
                 except Exception:
                     shutil.rmtree(path, ignore_errors=True)
                     raise
@@ -1034,6 +1172,7 @@ class Session:
         with self.lock:
             self.leader, self.dataset, self.settings, self.created = leader, dataset, s, s["new"]
             self.saved, self.last, self.started = 0, None, time.monotonic()
+            self.policy_runs = self.fine = self.takeovers = 0
             self.set_phase("preparing")
 
     def leader_pose(self) -> dict[str, float]:
@@ -1053,15 +1192,17 @@ class Session:
                 "task": self.settings["task"],
             })
 
-    def save(self, perturbed_take: bool = False) -> int:
+    def save(self, perturbed_take: bool = False, corrected: bool = False) -> int:
         """Keep the episode just recorded. Returns how many episodes the dataset now has."""
         with self.lock:
             self.dataset.save_episode()
             self.saved += 1
             total = self.dataset.meta.total_episodes
-            if perturbed_take:
+            if perturbed_take or corrected:
                 path = root() / self.settings["dataset"]
-                _write_perturbed(path, perturbed(path) | {total - 1})
+                m = marks(path)
+                m["perturbed" if perturbed_take else "corrected"].add(total - 1)
+                _write_marks(path, m)
             return total
 
     def discard(self) -> None:
@@ -1107,6 +1248,7 @@ class Session:
                 except Exception as e:
                     log.warning("closing the leader arm: %s", e)
             self.last = {"dataset": name, "saved": self.saved, "total": total, "reason": reason, "note": note,
+                         "policy_runs": self.policy_runs, "fine": self.fine, "takeovers": self.takeovers,
                          "kept": not (self.created and total == 0) and total is not None}
             log.info("recording session ended (%s): %s", reason, self.last)
 
@@ -1118,11 +1260,13 @@ class Session:
             return {"open": False, "starting": self.starting, "last": self.last}
         s, now = self.settings, time.monotonic()
         phase = "preparing" if switching else "paused" if paused else self.phase
-        limit = {"recording": s["episode_time_s"], "resetting": s["reset_time_s"] or None}.get(phase)
+        limit = {"recording": s["episode_time_s"], "policy": s["episode_time_s"],
+                 "resetting": s["reset_time_s"] or None}.get(phase)
         return {"open": True, "starting": False, "last": None, **s, "phase": phase,
                 "phase_id": 0 if switching else -self.phase_id if paused else self.phase_id,
-                "episode": min(self.saved + 1, s["num_episodes"]), "saved": self.saved,
-                "done": self.saved >= s["num_episodes"], "dataset_episodes": dataset.meta.total_episodes,
+                "episode": min(self.saved + self.fine + 1, s["num_episodes"]), "saved": self.saved,
+                "done": self.saved + self.fine >= s["num_episodes"], "dataset_episodes": dataset.meta.total_episodes,
+                "policy_runs": self.policy_runs, "fine": self.fine, "takeovers": self.takeovers,
                 "phase_elapsed_s": round(now - (paused_at if phase == "paused" else self.phase_started), 1),
                 "phase_limit_s": limit,
                 "session_elapsed_s": round(now - self.started, 1)}

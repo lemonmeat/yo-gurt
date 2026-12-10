@@ -1,8 +1,11 @@
 # Hand-off: has someone taken hold of the cup?
 
 In Handoff the arm holds the cup out and this model watches the wrist picture. When it has seen
-`grabbed` for 0.4 s the gripper opens. If the gripper opens too early the yogurt lands on the floor,
+`grabbed` for 0.4 s the gripper opens. If the gripper opens too early the drink lands on the floor,
 so the `not_grabbed` examples that look almost like a grab are the ones that matter.
+
+Grasp the cup from the side, as the robot does when making a drink, and record with a full cup
+as well as an empty one: people take a full cup differently (slower, from below).
 
 ## The gripper box: what the model looks at
 
@@ -20,8 +23,8 @@ so the cup always sits in the same place in the picture.
 
 ## Record (Lab → Wrist images → Hand-off — grabbed / not grabbed)
 
-1. Run a request through to **Handoff** with the buttons under "Put the arm in place" (**Idle**,
-   **Start a request**, **Yogurt centred**, **Grasp done**, **Held — go to Handoff**) so the arm is
+1. Run a grasp through to **Handoff** with the buttons under "Put the arm in place" (**Idle**,
+   **Look for a cup**, **Cup centred**, **Grasp done**, **Held — go to Handoff**) so the arm is
    stretched out holding the cup, then press **SAFE STOP**: the arm stays put and the 10 s give-up
    timer is off.
 2. Choose the label, press **Start saving** (3 per second), act out the situation for 10–15 s,

@@ -49,6 +49,7 @@ models:
   grasp_verify: models/grasp_verify.onnx
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp           # LeRobot pretrained_model directory
+  act_pour: models/act_pour/pretrained_model/   # pour.mode act: the pour policy (Lab → pour demonstrations)
   act_device: cpu                       # cpu | mps | cuda (on an M3 the CPU was faster than mps for ACT)
   voice: models/piper/en_US-lessac-medium.onnx   # Piper voice for spoken replies (+ its .onnx.json)
 
