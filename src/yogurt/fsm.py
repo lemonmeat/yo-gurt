@@ -764,7 +764,15 @@ class Brain:
                     self.say(f"lifting clear fell a little short ({e}) - going on")
                 return
 
+    async def _models_loaded(self) -> None:
+        """Wait while the UI's picker is still loading a grasp model or yogurt detector (Check or Grasp started
+        meanwhile would run without one)."""
+        while self.switching_policy or self.switching_detector:
+            self.detail = "Waiting for the grasp model or yogurt detector chosen in the UI to finish loading."
+            await asyncio.sleep(0.1)
+
     async def _check(self) -> str:
+        await self._models_loaded()
         cfg, request = self.cfg.check, self.request
         if request.autopilot and not self.autopilot.enabled:   # a retry after the autopilot paused or was stopped
             self.say(f"autopilot stopped ({self.autopilot.paused or 'by the operator'}) - going home")
@@ -942,6 +950,7 @@ class Brain:
             self.say(f"autopilot paused - {ap.paused}")
 
     async def _grasp_inner(self) -> str:
+        await self._models_loaded()
         cfg = self.cfg.grasp
         self._gripper_closed = False
         self.request.attempts += 1
