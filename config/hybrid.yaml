@@ -1,6 +1,6 @@
-# The hybrid grasp: the scripted approach (grasp.script) steers the gripper towards the detector's box, then the
-# wrist-only ACT policy (models.act_grasp, as in act_grasp.yaml) takes over once the cube has grown
-# grasp.hybrid.handoff_at of the way to its grasp size. Tune the handover in robot.yaml's grasp.hybrid.
+# The hybrid grasp: the wrist-only ACT policy (models.act_grasp, as in act_grasp.yaml) reaches for the cube from
+# the survey pose, then the scripted grasp (grasp.script) lines it up between the jaws, closes and lifts, once the
+# cube has grown grasp.hybrid.handoff_at of the way to its grasp size. Tune the handover in robot.yaml's grasp.hybrid.
 #   uv run yogurt pi --config config/hybrid.yaml        (or: ./restart_app.sh config/hybrid.yaml)
 
 grasp:

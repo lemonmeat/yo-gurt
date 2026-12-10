@@ -169,63 +169,57 @@ def test_check_sweeps_from_where_it_starts_and_looks_at_each_frame_once(monkeypa
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("uses_cube", [False, True])
-def test_hybrid_grasp_approaches_by_script_then_hands_over_to_the_policy(monkeypatch, uses_cube):
-    """grasp.mode hybrid: the scripted approach steers towards the detector's box until the cube has grown
-    handoff_at of the way to its grasp size, then the ACT policy runs, with grasp.hybrid's step schedule. A policy
-    that takes the detector's output gets the approach's looks as its history, not an empty one at the handover."""
+@pytest.mark.parametrize("trigger", ["size", "time"])
+def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monkeypatch, trigger):
+    """grasp.mode: hybrid. The ACT policy drives first, from the survey pose, while the detector follows the cube;
+    once the cube has grown handoff_at of the way to its grasp size (or the policy's time is up, the cube not having
+    grown), the scripted grasp takes over from there, lines the cube up, closes and lifts; the policy stops."""
     async def scenario():
         brain = make_brain(monkeypatch)
         brain.wrist = TickingCamera()
         brain.cfg.grasp.update(mode="hybrid")
-        brain.cfg.grasp.hybrid.update(handoff_at=0.5, duration_s=0.3, n_action_steps=[30])
-        brain.cfg.grasp.script.update(settle_s=0.0)
-        grasp_looks, moves = [], []
+        brain.cfg.grasp.hybrid.update(handoff_at=0.5, duration_s=0.6 if trigger == "time" else 10)
+        brain.cfg.grasp.script.update(settle_s=0.0, speed_dps=300)   # the simulated arm: no need to wait
+        looks, acts, phases = [], [], []
 
-        class Detector:  # the cup straight ahead; once grasping, it looks bigger every time (the gripper closes in)
+        class Detector:  # once grasping, the cup looks bigger every time (the gripper closes in) ...
             def detect(self, frame, min_score):
-                size = 36 + 4.5 * len(grasp_looks) if brain.state == "GRASP" else 36   # 0.10, 0.1125, ... of 360 px
-                if brain.state == "GRASP":
-                    grasp_looks.append(dict(brain.arm.pos))
+                growing = brain.state == "GRASP" and (trigger == "size" or not brain._act_driving)
+                if growing:
+                    looks.append(dict(brain.arm.pos))
+                size = 36 + 4.5 * len(looks)   # 0.10, 0.1125, ... of 360 px
                 # ... and lower in the picture, where the approach wants it at that size (as a real cup comes)
                 y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (0.28 * 360 - 36))
+                if brain.state == "GRASP":
+                    phases.append("act" if brain._act_driving else "script")
                 return [vision.Detection((320 - size / 2, y - size / 2, 320 + size / 2, y + size / 2), 0.9,
                                          "yogurt")]
 
         class Policy:
-            chunk, replans, steps, resets, noted = 100, 1, 30, 0, []
+            chunk, replans, steps, resets, uses_cube = 100, 1, 30, 0, False
 
-            def reset(self, survey, steps=None):
-                self.schedule, self.looks_before, self.resets = steps, len(grasp_looks), self.resets + 1
-
-            def note_cube(self, box, shape):
-                self.noted.append(box)
+            def reset(self, survey=None):
+                self.resets += 1
 
             def act(self, frame, joints):
-                moves.append(joints)
-                return {**joints, "gripper": 0.0}
+                acts.append(time.monotonic())
+                return {**joints, "gripper": 90.0}
 
         brain.detector, brain.policy = Detector(), Policy()
-        brain.policy.uses_cube = uses_cube
-        brain._approach_box = ((0, 0, 1, 1), (360, 640))   # what an earlier attempt ended with: must not be noted
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
         brain.signal("command", "give me the yogurt")
         await reach(brain, "GRASP")
         await reach(brain, "VERIFY")
-        assert brain.policy.schedule == [30] and brain.policy.resets == 1
-        if uses_cube:   # reset before the approach, then one history row per control step of it
-            assert brain.policy.looks_before == 0 and brain.policy.noted[0] is not None
-            assert (0, 0, 1, 1) not in brain.policy.noted, "a box from the last attempt went into the history"
-        else:   # past half way to its grasp size by the 9th look, then tilted down far enough
-            assert brain.policy.looks_before >= 9 and not brain.policy.noted
-        assert moves, "the ACT policy never ran"
-        survey_reach = fsm.kinematics.plane(grasp_looks[0])[0]
-        assert fsm.kinematics.plane(moves[0])[0] > survey_reach + 0.01, "the approach did not move the gripper in"
-        pitch = fsm.kinematics.plane(moves[0])[2]   # come down on the cube as the demos do, not low and flat
-        assert pitch >= brain.cfg.grasp.hybrid.pitch_deg - brain.cfg.grasp.script.max_tip_deg - 1, pitch
-        assert any("handing over to the ACT policy" in e["message"] for e in brain.events), list(brain.events)[:5]
+        messages = [e["message"] for e in brain.events]
+        assert brain.policy.resets == 1 and acts, "the ACT policy never ran"
+        handing = [m for m in messages if "handing over to the scripted grasp" in m]
+        assert handing, messages[-8:]
+        assert ("grown" if trigger == "size" else "s are up") in handing[0], handing[0]
+        assert phases.index("script") > phases.index("act"), "the policy did not drive first"
+        assert "act" not in phases[phases.index("script"):], "the policy drove after the handover"
+        assert any("closing the gripper" in m for m in messages), messages[-8:]
         runner.cancel()
 
     asyncio.run(scenario())

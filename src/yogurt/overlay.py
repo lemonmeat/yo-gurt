@@ -143,8 +143,7 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         x, y, half = int(target[0] * width), int(target[1] * height), int(target[2] * height / 2)
         cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 2)
         cv2.drawMarker(img, (x, y), GREEN, cv2.MARKER_CROSS, 16, 2)
-        _label(img, view.get("target_label", "the cube goes here, then the gripper closes"), x - half,
-               y - half - 8, GREEN, 0.45)
+        _label(img, "the cube goes here, then the gripper closes", x - half, y - half - 8, GREEN, 0.45)
     if brain.state in WRIST_FACE_STATES:   # faces on the wrist camera (by pixel), named after the base camera's
         target = brain.request.target.id if brain.request.target is not None else None
         for face in brain.wrist_faces.visible():
