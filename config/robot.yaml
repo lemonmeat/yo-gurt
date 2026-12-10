@@ -135,6 +135,8 @@ grasp:
     squeeze_pct: 0          # gripper command that holds the cube
     squeeze_s: 0.6          # wait for the jaws to close before lifting
     lift_m: 0.06
+    lift_short_ok_deg: 6    # a lift whose joints end this near their targets is done: stretched out, the arm sags
+                            # 3-4° short under its own weight, past arm.tolerance_deg (Safe Stop on 2026-12-09)
     speed_dps: 30
     settle_s: 0.3           # pause before each look, so the picture is sharp
     max_steps: 30           # then give up and look for the cube again (Check)

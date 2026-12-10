@@ -1173,7 +1173,16 @@ class Brain:
         reach, height, pitch = kinematics.plane(self.arm.pos)
         if (lifted := kinematics.solve(self.arm.pos, reach, height + s.lift_m, pitch)) is not None:
             self.detail = f"Lifting the cube {s.lift_m * 100:.0f} cm."
-            await self.arm.goto(lifted, s.speed_dps)
+            try:
+                await self.arm.goto(lifted, s.speed_dps)
+            except ArmError as e:
+                # Stretched out, the shoulder and elbow sag 3-4° short of a lift (as in every "did not reach its
+                # target" in the logs: shoulder_lift +3.0..4.1°, elbow_flex +2.2..2.8°), just past the arm's 3°
+                # tolerance: up is up enough for Verify to look. Much further off is something else: stop.
+                off = max(abs(self.arm.pos[j] - lifted[j]) for j in lifted if j != "gripper")
+                if "did not reach its target" not in str(e) or off > s.lift_short_ok_deg:
+                    raise
+                self.say(f"lifting the cube fell a little short ({e}) - going on")
         self.arm.hold()
         return "VERIFY"
 

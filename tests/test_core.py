@@ -226,12 +226,24 @@ def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monk
     asyncio.run(scenario())
 
 
-def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch):
+@pytest.mark.parametrize("sag", [0.0, 3.5, 10.0])
+def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch, sag):
     """As the jaws come in front of the cube the detector's score falls (0.25 here, under check.confidence), then it
     sees nothing. The approach keeps following the weak box near where the cube was, and once the cube has gone
-    behind the jaws (its box past jaws_y), losing it means it is between them: close, not look for it again."""
+    behind the jaws (its box past jaws_y), losing it means it is between them: close, not look for it again.
+    sag: the lift after closing ends this many degrees short (the real arm, stretched out: 3-4°): fine up to
+    grasp.script.lift_short_ok_deg, Safe Stop beyond."""
     async def scenario():
         brain = make_brain(monkeypatch)
+        goto = brain.arm.goto
+
+        async def sagging_goto(pose, speed=None):
+            if sag and brain.detail.startswith("Lifting the cube"):
+                await goto({**pose, "shoulder_lift": pose["shoulder_lift"] + sag}, speed)
+                raise fsm.ArmError(f"arm did not reach its target (blocked?) - error per joint {sag}")
+            await goto(pose, speed)
+
+        brain.arm.goto = sagging_goto
         brain.wrist = TickingCamera()
         brain.cfg.grasp.script.update(settle_s=0.0, jaws_y=0.85, track_confidence=0.2)
         looks = []
@@ -256,7 +268,12 @@ def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch):
         await reach(brain, "GRASP")
         while brain.state == "GRASP":
             await asyncio.sleep(0.02)
-        assert brain.state == "VERIFY", [e["message"] for e in brain.events][:4]
+        if sag > brain.cfg.grasp.script.lift_short_ok_deg:
+            assert brain.state == "SAFE_STOP", brain.state
+            runner.cancel()
+            return
+        assert brain.state == "VERIFY", [e["message"] for e in brain.events][-4:]
+        assert not sag or any("fell a little short" in e["message"] for e in brain.events)
         assert looks[0] == brain.cfg.check.confidence and min(looks) == 0.2   # weak boxes only once following
         assert any("behind the jaws" in e["message"] for e in brain.events)
         runner.cancel()
