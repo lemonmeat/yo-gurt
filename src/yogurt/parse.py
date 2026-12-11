@@ -64,6 +64,7 @@ ORDER_EXAMPLES = [
 
 WHERE = ("left", "right", "middle", "first", "second", "third", "fourth", "next", "missing")
 SLOTS = {"left": 0, "first": 0, "second": 1, "third": 2, "fourth": 3}   # positions counted from the left
+ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
 
 LAYOUT_SYSTEM = """You read one sentence that a person said to a robot arm. On the table in front of the robot \
 stand cups that all look the same. The sentence says which cup holds which ingredient (coffee, milk, chocolate, \
@@ -122,19 +123,58 @@ class Layout:
 
     def cups(self, count: int) -> list[str] | str:
         """What each of `count` cups holds, left to right ("unknown" where nothing was said); or, in words, why
-        the sentence does not fit that many cups."""
-        cups, last = ["unknown"] * count, -1
-        for what, where in self.mentions:
-            if where == "missing":
-                continue
-            if where == "middle" and count % 2 == 0:
-                return f"there is no middle cup among {count}"
-            place = {"right": count - 1, "middle": count // 2, "next": last + 1}.get(where, SLOTS.get(where))
-            if place is None or not 0 <= place < count:
-                return f"I see {count} cup{'s' if count != 1 else ''}, so the {what} cannot be {where}"
-            if cups[place] != "unknown":
-                return f"the {what} and the {cups[place]} were both put in the same place"
-            cups[place], last = what, place
+        the sentence does not fit that many cups.
+
+        Every mention is a condition on where its cup stands, and they are solved together, in any order they were
+        said: "left"/"first".."fourth" fix a place, "right" is the last cup, "next" is just right of the cup
+        mentioned before it, "middle" is the centre cup (with an even number of cups, either of the two central
+        ones). "Milk on the left then coffee, the target is on the right, and the sugar is in the middle" with four
+        cups: milk 1st, coffee 2nd, target 4th, so the sugar is the middle cup left over, the 3rd. Every arrangement
+        that meets all the conditions is found; if they disagree about a cup, the answer is the question."""
+        placed = [(what, where) for what, where in self.mentions if where != "missing"]
+        if len(placed) > count:
+            return f"{len(placed)} cups were described but I see {count}"
+        centre = {count // 2} if count % 2 else {count // 2 - 1, count // 2}
+
+        def options(where: str) -> set[int]:
+            if where == "right":
+                return {count - 1}
+            if where == "middle":
+                return centre - {0, count - 1}
+            return {SLOTS[where]} & set(range(count)) if where in SLOTS else set(range(count))
+
+        for what, where in placed:
+            if where != "next" and not options(where):
+                return (f"there is no middle cup among {count}" if where == "middle" else
+                        f"I see {count} cup{'s' if count != 1 else ''}, so the {what} cannot be {where}")
+        found: list[list[int]] = []
+
+        def place(i: int, taken: list[int]) -> None:   # every arrangement, mentions in the order said
+            if i == len(placed):
+                found.append(list(taken))
+                return
+            where = placed[i][1]
+            if where == "next":
+                spots = {taken[-1] + 1} if taken else {0}   # "next" first of all: counting from the left
+            else:
+                spots = options(where)
+            for spot in sorted(spots):
+                if 0 <= spot < count and spot not in taken:
+                    place(i + 1, taken + [spot])
+
+        place(0, [])
+        if not found:
+            said = ", ".join(f"{what} {where}" for what, where in placed)
+            return f"what was said ({said}) does not fit the {count} cups I see"
+        unsure = [(placed[i][0], sorted({f[i] for f in found})) for i in range(len(placed))
+                  if len({f[i] for f in found}) > 1]
+        if unsure:
+            what, spots = unsure[0]
+            return (f"I cannot tell where the {what} is: it could be the "
+                    + " or the ".join(ORDINALS[k] for k in spots) + f" of {count} cups")
+        cups = ["unknown"] * count
+        for (what, _), spot in zip(placed, found[0]):
+            cups[spot] = what
         return cups
 
 

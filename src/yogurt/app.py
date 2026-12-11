@@ -131,7 +131,8 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "target": person(r.target), "yogurt_pan": r.yogurt_pan, "attempts": r.attempts,
                 "drink": r.command.drink if r.command else None, "want": r.want,
                 "plan": None if r.plan is None else {
-                    "pours": [{"ingredient": i, "level": lv, "cup": k} for i, lv, k in r.plan.pours],
+                    "pours": [{"ingredient": i, "level": lv, "cup": k, "seconds": cfg.pour.seconds[i][lv]}
+                              for i, lv, k in r.plan.pours],
                     "target": r.plan.target, "target_guessed": r.plan.target_guessed, "skipped": r.plan.skipped},
                 "step": r.step, "done": r.done,
             },

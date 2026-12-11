@@ -121,6 +121,7 @@ class Request:
     pitch0: float | None = None                 # the held cup's pitch and roll at the end of its grasp: upright
     roll0: float | None = None
     resurveys: int = 0
+    carried: int | None = None                  # the pour (step) whose cup Carry has brought over the target cup
 
     def cup(self) -> int | None:
         """The cup to grasp now (position from the left), or None without a plan."""
@@ -469,9 +470,29 @@ class Brain:
             self.talker.stop()
         elif not self.arm.connected:
             raise ArmError("the arm is disconnected - press Reconnect first")
+        if why == "operator" and (problem := self.cannot_enter(state)):
+            self.say(f"not going to {state}: {problem}")
+            return
         self._forced, self._why = state, why
         if self._task is not None:
             self._task.cancel()
+
+    def cannot_enter(self, state: str) -> str | None:
+        """Why the operator's jump to a drink-making stage would do something wrong now (or None: it is fine).
+        Carry, Pour and Put back need a drink in progress and its cup in the gripper; Pour also needs that cup
+        carried over the target cup first, so a jump never tips it out over the table."""
+        request = self.request
+        if state not in ("CARRY", "POUR", "PUT_BACK"):
+            return None
+        if request.plan is None:
+            return "no drink is being made - give an order first (Survey alone only finds the cups)"
+        if request.roll0 is None:
+            return "no cup is in the gripper yet - Check, Grasp and Verify come first"
+        if state != "PUT_BACK" and request.step >= len(request.plan.pours):
+            return "everything is poured - the target cup goes to Handoff"
+        if state == "POUR" and request.carried != request.step:
+            return "the cup has not been carried over the target cup yet - Carry first"
+        return None
 
     # ---- Lab recording sessions --------------------------------------------------------------
 
@@ -1895,6 +1916,7 @@ class Brain:
         self.talk("adding", level="" if level == "normal" else ("a little" if level == "little" else "lots of"),
                   ingredient=what)
         await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup")
+        request.carried = request.step
         return "POUR"
 
     async def _pour(self) -> str:

@@ -324,7 +324,8 @@ def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_
     assert plan.target == 0 and not plan.target_guessed and plan.skipped == ["sugar"]
     assert "do not know which" in plan_recipe(latte, ["milk", "unknown", "unknown"], order)
     assert "is on the table" in plan_recipe({"chocolate": "lots"}, ["milk", "unknown"], order)
-    assert Layout("", [("milk", "left"), ("coffee", "middle")]).cups(4) == "there is no middle cup among 4"
+    assert "second or the third" in Layout("", [("milk", "left"), ("coffee", "middle")]).cups(4)
+    assert Layout("", [("milk", "left"), ("coffee", "middle")]).cups(2) == "there is no middle cup among 2"
 
 
 def test_full_request_then_safe_stop_and_kill(monkeypatch):
@@ -537,3 +538,7 @@ def test_read_layout_by_word_rules():
     assert read_layout("Milk on left, then coffee, then sugar, then target").mentions == [
         ("milk", "left"), ("coffee", "next"), ("sugar", "next"), ("target", "next")]
     assert read_layout("from the right: milk, coffee") is None   # left to the language model
+    # said in any order, solved together: the sugar is the middle cup the others leave free
+    for said in ("milk on the left then coffee, the target is on the right, and the sugar is in the middle",
+                 "the sugar is in the middle, the target on the right, milk on the left then coffee"):
+        assert read_layout(said).cups(4) == ["milk", "coffee", "sugar", "target"], said
