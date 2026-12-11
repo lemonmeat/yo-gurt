@@ -31,6 +31,14 @@ The program starts in **Safe Stop**: the arm holds wherever it is and nothing mo
 **IDLE**. On macOS the terminal you launch from needs Camera and Microphone permission
 (System Settings → Privacy & Security); without microphone permission the UI reports "pure silence".
 
+## A demo has 3 minutes
+
+A live demo gets **3 minutes in total**, from the order to the drink in someone's hand, so timing costs
+have to be cut wherever they can be: every extra look, wait or slow move comes out of those 3 minutes.
+Measure the cost of a step on the robot itself. For example, the cup detector takes about a second per
+picture on the Pi's CPU, which is why Survey stops to look only every 30° (`cups.survey_step_deg`). See
+`CLAUDE.md`.
+
 ## What each state does
 
 | State | What happens | Model it uses | Until that model exists |

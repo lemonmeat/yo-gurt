@@ -987,17 +987,28 @@ class Brain:
         self.detail = f"Turning to {first:+.0f}° to start looking for the cups."
         await self.arm.goto({"shoulder_pan": first})
         seen, looks = [], 0
-        self.arm.set_target({"shoulder_pan": last}, cfg.sweep_speed_dps)
-        while abs(self.arm.cmd["shoulder_pan"] - last) >= 0.5:
+        # Stop and look, cups.survey_step_deg at a time (30°): a demo has only 3 minutes (CLAUDE.md), and the cup
+        # detector takes about a second a picture on the Pi's CPU (0.8-1.1 s measured, 2026-12-11). Turning 20°/s
+        # without stopping, the sweep saw each cup near the centre once or twice, in blurred pictures, and found
+        # none. With the arm still, each cup is counted at the stop nearest to it (within half a step and a degree
+        # of the picture's centre, where the bearing is right), so one sighting is enough.
+        step = c.survey_step_deg
+        band = max(c.centre_band_deg, step / 2 + 1)
+        needed = max(1, min(c.min_looks, int(2 * band // step)))
+        stops = np.linspace(first, last, max(1, int(np.ceil(abs(last - first) / step))) + 1)
+        for stop in stops:
+            await self.arm.goto({"shoulder_pan": float(stop)})   # the arm's own speed: it stops to look anyway
+            await asyncio.sleep(0.15)   # a picture from after the arm stopped
             found = await self._detect()
             looks += 1
             pan = self.arm.pan_at(self._detected_stamp)
             for d in found:
                 bearing = vision.bearing_deg(d.centre[0], self.view["width"], self.cfg.cameras.wrist.hfov_deg)
-                if abs(bearing) <= c.centre_band_deg:
+                if abs(bearing) <= band:
                     seen.append(pan + cfg.pan_sign * bearing)
-            self.detail = (f"Looking for every cup: pan {self.arm.pos['shoulder_pan']:+.0f}° of {first:+.0f}.."
-                           f"{last:+.0f}°, {len(seen)} sightings in {looks} looks.")
+            self.detail = (f"Looking for every cup, stopping every {step:.0f}°: pan "
+                           f"{self.arm.pos['shoulder_pan']:+.0f}° of {first:+.0f}..{last:+.0f}°, look {looks} of "
+                           f"{len(stops)}, {len(seen)} sightings so far.")
         self.arm.hold()
         groups: list[list[float]] = []
         for pan in sorted(seen):
@@ -1005,7 +1016,7 @@ class Brain:
                 groups[-1].append(pan)
             else:
                 groups.append([pan])
-        return [float(np.median(g)) for g in groups if len(g) >= c.min_looks]
+        return [float(np.median(g)) for g in groups if len(g) >= needed]
 
     async def _cups_by_hand(self) -> list[float]:
         """No cup detector: the operator turns the arm to each cup and presses Cup here, then Cups done."""

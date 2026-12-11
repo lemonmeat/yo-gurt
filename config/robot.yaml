@@ -81,7 +81,8 @@ cups:
                           # (someone facing the robot across the table)
   centre_band_deg: 15     # Survey counts a sighting only this near the picture's centre (the lens bends the edges)
   same_cup_deg: 8         # sightings this close in pan are the same cup
-  min_looks: 3            # ... and a cup needs at least this many
+  min_looks: 3            # ... and a cup needs at least this many (Survey: as many as its steps allow, at least 1)
+  survey_step_deg: 30     # Survey stops to look every this many degrees (a demo has 3 minutes: CLAUDE.md)
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
   held_pct: [5, 45]       # Verify: the gripper stopped this far open = a cup between the jaws
 
