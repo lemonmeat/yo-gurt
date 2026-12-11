@@ -277,8 +277,12 @@ class Arm:
             self.target.update(self._locked(pose))
             self.speed = min(speed or self.settings.speed_dps, self.settings.max_speed_dps)
 
-    async def goto(self, pose: dict[str, float], speed: float | None = None) -> None:
-        """Move to pose and wait until the arm is there. Raises ArmError if it cannot get there."""
+    async def goto(self, pose: dict[str, float], speed: float | None = None,
+                   close_enough_deg: float | None = None) -> None:
+        """Move to pose and wait until the arm is there. Raises ArmError if it cannot get there.
+
+        close_enough_deg: half a second after the command has arrived, every joint this near is good enough (a
+        stretched-out arm sags a few degrees short of a lift, and would otherwise stand still until the deadline)."""
         if not (self.connected and self.torque):
             raise ArmError(self.fault or "arm servos are released")
         self.set_target(pose, speed)
@@ -286,6 +290,7 @@ class Arm:
             goal = self._locked(pose)
         travel = max((abs(goal[j] - self.pos[j]) for j in goal), default=0.0)
         deadline = time.monotonic() + travel / self.speed * 2 + 4
+        arrived = None   # when the command reached the goal
         while True:
             await asyncio.sleep(0.05)
             if not (self.connected and self.torque):
@@ -293,10 +298,13 @@ class Arm:
             if any(self.target[j] != goal[j] for j in goal):
                 raise ArmError("move interrupted by another command")
             body = [j for j in goal if j != "gripper"]
-            if all(self.cmd[j] == goal[j] for j in goal) and all(
-                abs(self.pos[j] - goal[j]) < self.settings.tolerance_deg for j in body
-            ):
-                return
+            if all(self.cmd[j] == goal[j] for j in goal):
+                arrived = arrived or time.monotonic()
+                off = max((abs(self.pos[j] - goal[j]) for j in body), default=0.0)
+                if off < self.settings.tolerance_deg:
+                    return
+                if close_enough_deg is not None and off < close_enough_deg and time.monotonic() - arrived > 0.5:
+                    return
             if time.monotonic() > deadline:
                 self.hold()
                 off = {j: round(self.pos[j] - goal[j], 1) for j in body}

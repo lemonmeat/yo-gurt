@@ -12,6 +12,7 @@
   .cupchip.now, .cupchip.held { border-color:currentColor; font-weight:600; }
   .cupchip.poured, .cupchip.unused { opacity:.55; }
   .cupchip small { color:#9ca3af; }
+  .cupstrip .said { color:#9ca3af; align-self:center; }
   /* Same look as the Lab (Tailwind's gray scale on black, orange accent), in plain CSS. */
   :root { --g950:#030712; --g900:#111827; --g800:#1f2937; --g700:#374151; --g600:#4b5563; --g500:#6b7280;
           --g400:#9ca3af; --g300:#d1d5db; --g200:#e5e7eb; --orange:#f97316; --orange4:#fb923c; --red:#ef4444;
@@ -190,8 +191,10 @@
     <canvas id="map"></canvas>
     <div class="legend"><span><i class="line" style="background:var(--orange)"></i>arm</span>
       <span><i style="background:var(--green)"></i>requester</span><span><i style="background:var(--blue)"></i>other</span>
-      <span><i style="border:2px solid var(--amber)"></i>target</span><span><i class="line" style="background:var(--pink)"></i>voice</span>
-      <span><i style="background:#fff;border-radius:1px"></i>yogurt</span></div>
+      <span><i style="border:2px solid var(--amber)"></i>hand-off</span><span><i class="line" style="background:var(--pink)"></i>voice</span>
+      <span><i style="background:#f97316"></i>coffee</span><span><i style="background:#fff"></i>milk</span>
+      <span><i style="background:#38bdf8"></i>sugar</span><span><i style="background:#f472b6"></i>chocolate</span>
+      <span><i style="background:#f59e0b"></i>target cup</span><span><i style="background:#9ca3af"></i>unknown</span></div>
   </section>
 
   <section class="card pad c4">
@@ -315,6 +318,12 @@ const CUP_COLOURS = {coffee:"#f97316", milk:"#ffffff", sugar:"#38bdf8", chocolat
 const CUP_ROLES = {now:"now", held:"held", poured:"poured", unused:"not needed"};
 const cupName = t => (t.what === "target" ? "TARGET" : esc(t.what)) + (t.guessed ? " (guessed)" : "");
 function renderCups(tags) {
+  if (!tags.length && S.scene.mentions.length) {   // described, not found yet: what was said, until Survey tags them
+    setHTML($("cupstrip"), `<span class="said">Said:</span>` + S.scene.mentions.map(([what, where]) =>
+      `<span class="cupchip" style="color:${CUP_COLOURS[what] || CUP_COLOURS.unknown}"><i style="background:${CUP_COLOURS[what] || CUP_COLOURS.unknown}"></i><span style="color:#e5e7eb">${what === "target" ? "TARGET" : esc(what)}</span> <small>${esc(where)}</small></span>`).join("")
+      + `<span class="said">not found on the table yet (Survey)</span>`);
+    return;
+  }
   setHTML($("cupstrip"), tags.map(t => `<span class="cupchip ${t.role}" style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:#e5e7eb">${t.k + 1} ${cupName(t)}</span>${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</span>`).join(""));
 }
 const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` class="${cls}"` : ""}>${v}</td></tr>`).join("");
@@ -392,7 +401,34 @@ function drawMap() {
   const ray = (pan, r, colour, width, dash = []) => { g.strokeStyle = colour; g.lineWidth = width; g.setLineDash(dash); g.lineCap = "round";
     g.beginPath(); g.moveTo(cx, cy); g.lineTo(...at(pan, r)); g.stroke(); g.setLineDash([]); };
   if (S.voice_pan !== null) ray(S.voice_pan, R, C.pink, 2, [5, 4]);
-  if (S.request.yogurt_pan !== null) { const [x, y] = at(S.request.yogurt_pan, 70); g.fillStyle = "#fff"; g.fillRect(x - 5, y - 5, 10, 10); }
+  // The cups Survey found, at their pan and distance (the outer ring is 40 cm out; distance not measured: 24 cm),
+  // coloured by what they hold, numbered left to right; faded once poured or not needed, ringed while in hand.
+  const tags = S.scene.tags || [], cm = R / 40;
+  if (tags.length) { g.fillStyle = C.g500; g.fillText("40 cm", cx + 4, cy - R + 12); g.fillText("20 cm", cx + 4, cy - R / 2 + 12); }
+  const spots = tags.map(t => at(t.pan, (t.reach_cm ?? 24) * cm));
+  const taken = spots.map(([x, y]) => [x - 12, y - 12, x + 12, y + 12]);   // dots, then each label placed
+  taken.push([cx, cy - R, cx + 40, cy - R + 14], [cx, cy - R / 2, cx + 40, cy - R / 2 + 14]);   // the ring labels
+  const clash = r => taken.some(o => r[0] < o[2] && o[0] < r[2] && r[1] < o[3] && o[1] < r[3]);
+  g.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+  tags.forEach((t, i) => {
+    const [x, y] = spots[i], faded = t.role === "poured" || t.role === "unused";
+    g.globalAlpha = faded ? 0.4 : 1;
+    g.fillStyle = CUP_COLOURS[t.what] || CUP_COLOURS.unknown; g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill();
+    if (t.reach_cm == null) { g.strokeStyle = C.g400; g.lineWidth = 1; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
+    if (t.role === "now" || t.role === "held") { g.strokeStyle = C.orange; g.lineWidth = 3; g.beginPath(); g.arc(x, y, 12, 0, 7); g.stroke(); }
+    g.globalAlpha = 1;
+  });
+  tags.forEach((t, i) => {   // labels where they cover no dot and no other label: right, left, below, above
+    const [x, y] = spots[i], text = `${t.k + 1} ${t.what === "target" ? "TARGET" : t.what}${t.guessed ? "?" : ""}`;
+    const w = g.measureText(text).width;
+    const tries = [[x + 13, y + 4], [x - 13 - w, y + 4], [x - w / 2, y + 24], [x - w / 2, y - 16], [x + 13, y + 18], [x + 13, y - 10]];
+    const [lx, ly] = tries.find(([lx, ly]) => !clash([lx - 2, ly - 11, lx + w + 2, ly + 3])) || tries[0];
+    taken.push([lx - 2, ly - 11, lx + w + 2, ly + 3]);
+    g.globalAlpha = t.role === "poured" || t.role === "unused" ? 0.5 : 1;
+    g.fillStyle = C.g200; g.fillText(text, lx, ly); g.globalAlpha = 1;
+  });
+  g.font = "11px ui-sans-serif, system-ui, sans-serif";
+  if (!tags.length && S.request.yogurt_pan !== null) { const [x, y] = at(S.request.yogurt_pan, 70); g.fillStyle = "#fff"; g.fillRect(x - 5, y - 5, 10, 10); }
   const other = new Set(S.request.others.map(p => p.id)), req = S.request.requester, tgt = S.request.target;
   S.faces.forEach(f => { const [x, y] = at(f.pan, R - 14);
     g.fillStyle = req && f.id === req.id ? C.green : other.has(f.id) ? C.blue : C.g400;

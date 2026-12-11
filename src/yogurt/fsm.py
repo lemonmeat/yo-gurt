@@ -905,9 +905,8 @@ class Brain:
         self.scene = Scene(layout=layout)
         said = ", ".join(f"{what} {where}" for what, where in layout.mentions)
         self.say(f"layout: {said}")
-        if request.want is None:   # only the cups were described: remembered for the next order
+        if request.want is None:   # only the cups were described: find them now, so they show tagged, then wait
             self.talk("layout_noted")
-            return "IDLE"
         return "SURVEY"
 
     async def _survey(self) -> str:
@@ -916,7 +915,6 @@ class Brain:
         cfg, c, request = self.cfg.check, self.cfg.cups, self.request
         if self.scene.layout is None:
             return "ASK"
-        await self._lift_clear()
         self.detail = "Raising the wrist camera to look over the table."
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
         if self.detector is None:
@@ -938,6 +936,9 @@ class Brain:
             self.talk("layout_mismatch", why=cups)
             return "ASK" if request.asks < 3 else "IDLE"
         self.scene.cups = cups
+        if request.want is None:   # only the cups were described: they are tagged now, ready for the next order
+            self.say("cups, left to right: " + ", ".join(f"{k + 1} {what}" for k, what in enumerate(cups)))
+            return "IDLE"
         plan = plan_recipe(request.want, cups, list(self.cfg.pour.order))
         if isinstance(plan, str):
             self.say(f"cannot make it: {plan}")
@@ -1050,8 +1051,8 @@ class Brain:
             pose = kinematics.solve(self.arm.pos, reach, clear_m, pitch + tilt)
             if pose is not None and all(self.arm.limits[j][0] <= v <= self.arm.limits[j][1] for j, v in pose.items()):
                 self.detail = "Lifting the jaws clear of the table first."
-                try:
-                    await self.arm.goto(pose)
+                try:   # stretched out, the arm sags a few degrees short of a lift: up is up enough
+                    await self.arm.goto(pose, close_enough_deg=self.cfg.grasp.script.lift_short_ok_deg)
                 except ArmError as e:   # stretched out, the shoulder sags a few degrees short: up is up enough
                     if "did not reach its target" not in str(e):
                         raise
@@ -1077,7 +1078,6 @@ class Brain:
                             else (cfg.pan_min_deg, cfg.pan_max_deg))
         if self.session.open:
             self.session.set_phase("positioning")
-        await self._lift_clear()
         self.detail = "Raising the wrist camera to look over the table."
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
         if self.detector is None:
@@ -1132,7 +1132,6 @@ class Brain:
         k = request.cup()
         what = "the target cup" if k == request.plan.target else f"the {request.plan.pours[request.step][0]}"
         pan = self.scene.pans[k]
-        await self._lift_clear()
         self.arm.lock_roll(self.cfg.poses.survey.wrist_roll)   # no roll from here until the cup is let go
         self.detail = f"Turning to {what} ({where_words(k, len(self.scene.pans))}, pan {pan:+.0f}°)."
         await self.arm.goto(self.pose("survey", pan=pan))

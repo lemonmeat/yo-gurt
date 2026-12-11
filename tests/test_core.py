@@ -14,7 +14,7 @@ from yogurt import config, fsm, vision
 from yogurt.app import make_app
 from yogurt.arm import Arm, ArmError, joint_limits
 from yogurt.audio import Mic, delay_to_bearing, stereo_delay
-from yogurt.parse import Command, Layout, plan_recipe
+from yogurt.parse import LAYOUT_EXAMPLES, Command, Layout, plan_recipe, read_layout
 
 
 class NoCamera:
@@ -528,3 +528,12 @@ def test_servo_step_goes_forward_when_the_table_stops_it_going_down():
     assert new_height >= s.min_height_m - 0.005, new_height
     assert new_reach > reach + 0.01, (reach, new_reach, why)
 
+
+
+def test_read_layout_by_word_rules():
+    """The usual layout sentences are read without the language model, which got "then target" wrong."""
+    for said, mentions in LAYOUT_EXAMPLES:
+        assert read_layout(said).mentions == mentions, said
+    assert read_layout("Milk on left, then coffee, then sugar, then target").mentions == [
+        ("milk", "left"), ("coffee", "next"), ("sugar", "next"), ("target", "next")]
+    assert read_layout("from the right: milk, coffee") is None   # left to the language model

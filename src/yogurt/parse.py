@@ -194,10 +194,75 @@ def parse_command(text: str, url: str, model: str, drinks: list[str], timeout_s:
     return Command(text, kind, "speaker" if is_self else "someone_else", words, drink, changes)
 
 
+# Plain word rules for the usual ways of saying the layout (read_layout); the language model is asked only when
+# they cannot place every cup mentioned. (gemma3:1b read "Milk on left, then coffee, then sugar, then target" as
+# target "left", 2026-12-11.)
+LAYOUT_WORDS = {"coffee": ("coffee", "espresso"), "milk": ("milk", "cream"), "chocolate": ("chocolate", "cocoa"),
+                "sugar": ("sugar",), "target": ("target", "empty", "my cup", "my one", "mine")}
+PLACE_WORDS = {"left": ("left",), "right": ("right", "last"), "middle": ("middle", "center", "centre"),
+               "first": ("first", "1st"), "second": ("second", "2nd"), "third": ("third", "3rd"),
+               "fourth": ("fourth", "4th")}
+MISSING_WORDS = ("no", "not", "missing", "without", "isn't", "isnt", "aren't", "don't", "none", "out of")
+LIST_FROM_LEFT = re.compile(r"\b(from (the )?left( to (the )?right)?|(going )?left to right)\b")
+
+
+def _words(clause: str, words) -> list[str]:
+    return [w for w in words if re.search(rf"(?<![a-z']){re.escape(w)}(?![a-z'])", clause)]
+
+
+def read_layout(text: str) -> Layout | None:
+    """The layout by plain word rules, or None when they cannot tell (then the language model is asked).
+
+    The sentence is cut at commas, "and", "then", "next" and "followed by"; each piece names one cup and says
+    where it is (left, right, middle, first..fourth), that it is missing (no, not ...), or nothing: then it is the
+    next cup to the right of the one before ("Milk on left, then coffee, then sugar, then target"). "From the left:
+    a, b, c" and "left to right a, b, c" list cups in order. A place said on its own ("on the left, milk") goes with
+    the cup in the next piece."""
+    said = text.lower().replace("\u2019", "'")
+    pieces = re.split(r"[,;:.]|\band then\b|\bthen\b|\bnext\b|\bfollowed by\b|\band\b", said)
+    mentions, pending, started = [], None, False
+    for piece in pieces:
+        listed = bool(LIST_FROM_LEFT.search(piece))
+        if listed:
+            piece = LIST_FROM_LEFT.sub(" ", piece)
+        if re.search(r"\bright to left\b|\bfrom (the )?right\b", piece):
+            return None   # counted from the right: "next" would mean the other way
+        whats = [what for what, words in LAYOUT_WORDS.items() if _words(piece, words)]
+        places = [where for where, words in PLACE_WORDS.items() if _words(piece, words)]
+        missing = bool(_words(piece, MISSING_WORDS))
+        if listed:
+            pending = "left"
+        if len(whats) > 1 or len(places) > 1:
+            return None
+        if not whats:
+            if places and not missing:
+                pending = places[0]   # "on the left, milk"
+            continue
+        what = whats[0]
+        if missing:
+            where = "missing"
+        elif places:
+            where = places[0]
+        elif pending:
+            where = pending
+        elif started:
+            where = "next"
+        else:
+            return None   # the first cup named, with no place: let the model judge
+        pending, started = None, True
+        if any(w == what for w, _ in mentions):
+            return None
+        mentions.append((what, where))
+    return Layout(text, mentions) if any(where != "missing" for _, where in mentions) else None
+
+
 def parse_layout(text: str, url: str, model: str, timeout_s: float = 60) -> Layout:
-    """Which cup holds what, as mentioned. Raises RuntimeError if the model server is unreachable."""
+    """Which cup holds what, as mentioned: by word rules (read_layout), else by asking the language model. Raises
+    RuntimeError if the model is needed and its server is unreachable."""
     if not text.strip():
         return Layout(text, [])
+    if (layout := read_layout(text)) is not None:
+        return layout
     whats = [*INGREDIENTS, "target"]
     schema = {"type": "object", "required": ["mentions"], "properties": {"mentions": {"type": "array", "items": {
         "type": "object", "required": ["what", "where"], "properties": {
