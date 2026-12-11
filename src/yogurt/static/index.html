@@ -363,7 +363,8 @@ const CUP_COLOURS = {coffee:"#b4835a", milk:"#ffffff", sugar:"#38bdf8", chocolat
 $("cup-legend").innerHTML = Object.entries(CUP_COLOURS).map(([what, c]) =>
   `<span><i style="background:${c}"></i>${what === "target" ? "target cup" : what}</span>`).join("");
 const CUP_ROLES = {now:"now", held:"held", poured:"poured", unused:"not needed"};
-const cupName = t => esc(t.what) + (t.guessed ? " (guessed)" : "");
+const cupName = t => esc(t.what) + (t.what === "unknown" ? ` ${t.pan >= 0 ? "+" : "−"}${Math.abs(t.pan).toFixed(0)}°` : "")
+  + (t.guessed ? " (guessed)" : "");
 function renderCups(tags) {
   if (!tags.length && S.scene.mentions.length) {   // described, not found yet: what was said, until Survey tags them
     setHTML($("cupstrip"), `<span class="said">Said:</span>` + S.scene.mentions.map(([what, where]) =>
@@ -437,7 +438,7 @@ function render() {
     ["Requester", who(r.requester)], ["Others in view", r.others.length ? r.others.map(who).join("; ") : "—"],
     ["Hand-off target", who(r.target)],
     ["Drink", r.want ? `${esc(r.drink)}: ` + Object.entries(r.want).filter(([, v]) => v !== "none").map(([k, v]) => `${esc(v)} ${esc(k)}`).join(", ") : "—"],
-    ["Cups (left → right)", S.scene.tags.length ? S.scene.tags.map(t => `${cupName(t)} @ ${t.pan.toFixed(0)}°`).join(", ") : (S.scene.layout ? `said: “${esc(S.scene.layout)}”` : "— (will ask)")],
+    ["Cups (left → right)", S.scene.tags.length ? S.scene.tags.map(t => `${esc(t.what)}${t.guessed ? " (guessed)" : ""} @ ${t.pan.toFixed(0)}°`).join(", ") : (S.scene.layout ? `said: “${esc(S.scene.layout)}”` : "— (will ask)")],
     ["Plan", r.plan ? r.plan.pours.map((s, k) => `<span class="${k < r.step ? "muted" : k === r.step ? "run" : ""}">${esc(s.level)} ${esc(s.ingredient)}</span>`).join(" → ") + ` → hand over cup ${r.plan.target + 1}${r.plan.target_guessed ? " (guessed)" : ""}` : "—"],
     ["Cup locks", S.arm.locks.pitch === null && S.arm.locks.roll === null ? "off" : `pitch ${S.arm.locks.pitch?.toFixed(1) ?? "free"}° (now ${S.arm.locks.pitch_now.toFixed(1)}°), roll ${S.arm.locks.roll?.toFixed(0) ?? "free"}°`],
     ["Grasp attempts", r.attempts]]));
@@ -508,7 +509,7 @@ function drawMap() {
     g.globalAlpha = 1;
   });
   tags.forEach((t, i) => {   // labels where they cover no dot and no other label: right, left, below, above
-    const [x, y] = spots[i], text = `${t.k + 1} ${t.what}${t.guessed ? "?" : ""}`;
+    const [x, y] = spots[i], text = `${t.k + 1} ${t.what === "unknown" ? cupName(t).replace("unknown ", "") : t.what}${t.guessed ? "?" : ""}`;
     const w = g.measureText(text).width;
     const tries = [[x + 13, y + 4], [x - 13 - w, y + 4], [x - w / 2, y + 24], [x - w / 2, y - 16], [x + 13, y + 18], [x + 13, y - 10]];
     const [lx, ly] = tries.find(([lx, ly]) => !clash([lx - 2, ly - 11, lx + w + 2, ly + 3])) || tries[0];

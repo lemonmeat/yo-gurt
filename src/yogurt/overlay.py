@@ -38,6 +38,8 @@ CUP_COLOURS = {"coffee": COFFEE, "milk": WHITE, "sugar": SKY, "chocolate": PINK,
 def _cup_text(tag: dict) -> tuple[str, tuple]:
     """A cup's tag: "2 milk NOW", "3 TARGET (guessed)", "1 coffee poured"; and its colour."""
     name = "TARGET" if tag["what"] == "target" else tag["what"]
+    if tag["what"] == "unknown":   # found by Survey, not yet named by the layout: where it stands
+        name += f" {tag['pan']:+.0f}°"
     extra = {"now": " NOW", "held": " HELD", "poured": " poured", "unused": " (not needed)"}.get(tag["role"], "")
     guessed = " (guessed)" if tag["guessed"] else ""
     colour = GREY if tag["role"] in ("poured", "unused") else CUP_COLOURS.get(tag["what"], GREY)
@@ -192,6 +194,9 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
             text += f" {score:.2f}"
         cv2.rectangle(img, (x1, y1), (x2, y2), colour, 3 if tag is not None and tag["role"] == "now" else 2)
         _tag_label(img, text, x1, y1 - 8, colour, used, 0.5)
+        if i == 0 and brain.state == "CHECK":
+            centre = ((x1 + x2) // 2, (y1 + y2) // 2)
+            cv2.arrowedLine(img, centre, (width // 2, centre[1]), ORANGE, 2, tipLength=0.15)
     if level:   # surveyed cups without a box in this picture: a marker along the top edge where each stands
         for tag in tags:
             if tag["k"] in named or tag["role"] == "held":
@@ -202,9 +207,6 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
                 text, colour = _cup_text(tag)
                 cv2.drawMarker(img, (x, 12), colour, cv2.MARKER_TRIANGLE_DOWN, 16, 2)
                 _tag_label(img, text, x - 20, 38, colour, used, step=-20)
-        if i == 0 and brain.state == "CHECK":
-            centre = ((x1 + x2) // 2, (y1 + y2) // 2)
-            cv2.arrowedLine(img, centre, (width // 2, centre[1]), ORANGE, 2, tipLength=0.15)
     if (jaws := view.get("jaws_y")) is not None:   # scripted approach: a cube lost below this line is between the jaws
         y = int(jaws * height)
         for x in range(0, width, 16):

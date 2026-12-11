@@ -35,6 +35,7 @@ from . import audio, config, dart, infer, kinematics, lab, vision
 from .arm import BODY, Arm, ArmError
 from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
+from .cupmap import CupMap
 from .grasp import HeldRule, Look, Start, progress, servo_step
 from .parse import Command, Layout, Plan, amounts, parse_command, parse_layout, plan_recipe
 from .talk import Talker, addressed
@@ -951,11 +952,10 @@ class Brain:
         if count == 0:
             return self._give_up("saw no cups on the table")
         cups = self.scene.layout.cups(count)
-        if isinstance(cups, str):
+        if isinstance(cups, str):   # the layout is kept: press Survey to look again, or say it again
             self.say(f"the layout does not fit: {cups}")
-            self.scene.layout = None
             self.talk("layout_mismatch", why=cups)
-            return "ASK" if request.asks < 3 else "IDLE"
+            return "ASK" if request.want is not None and request.asks < 3 else "IDLE"
         self.scene.cups = cups
         if request.want is None:   # only the cups were described: they are tagged now, ready for the next order
             self.say("cups, left to right: " + ", ".join(f"{k + 1} {what}" for k, what in enumerate(cups)))
@@ -986,37 +986,62 @@ class Brain:
         first, last = (low, high) if abs(start - low) <= abs(start - high) else (high, low)
         self.detail = f"Turning to {first:+.0f}° to start looking for the cups."
         await self.arm.goto({"shoulder_pan": first})
-        seen, looks = [], 0
         # Stop and look, cups.survey_step_deg at a time (30°): a demo has only 3 minutes (CLAUDE.md), and the cup
-        # detector takes about a second a picture on the Pi's CPU (0.8-1.1 s measured, 2026-12-11). Turning 20°/s
-        # without stopping, the sweep saw each cup near the centre once or twice, in blurred pictures, and found
-        # none. With the arm still, each cup is counted at the stop nearest to it (within half a step and a degree
-        # of the picture's centre, where the bearing is right), so one sighting is enough.
+        # detector takes about a second a picture on the Pi's CPU (0.8-1.1 s measured, 2026-12-11), too slow for a
+        # moving sweep. Every cup in a picture counts, not only those near its centre (up to cups.survey_view_deg
+        # out): a map of the cups found so far (cupmap) tags each one as it is seen, with its pan, and keeps the tag
+        # while the arm turns on, so cups that are never all in one picture are still all found. A cup needs
+        # cups.survey_min_sightings pictures, so one missed box or one stray box does not change the count.
+        # (Counting only near the picture's centre, Survey saw 3 of 4 cups, 2026-12-11.)
         step = c.survey_step_deg
-        band = max(c.centre_band_deg, step / 2 + 1)
-        needed = max(1, min(c.min_looks, int(2 * band // step)))
+        side = cfg.pan_sign * (1 if c.left_is == "robot" else -1)
+        cups, looks = CupMap(c.survey_match_deg, c.same_cup_deg), 0
         stops = np.linspace(first, last, max(1, int(np.ceil(abs(last - first) / step))) + 1)
         for stop in stops:
             await self.arm.goto({"shoulder_pan": float(stop)})   # the arm's own speed: it stops to look anyway
             await asyncio.sleep(0.15)   # a picture from after the arm stopped
-            found = await self._detect()
+            cups.add(self._survey_sightings(await self._detect()))
             looks += 1
-            pan = self.arm.pan_at(self._detected_stamp)
-            for d in found:
-                bearing = vision.bearing_deg(d.centre[0], self.view["width"], self.cfg.cameras.wrist.hfov_deg)
-                if abs(bearing) <= band:
-                    seen.append(pan + cfg.pan_sign * bearing)
+            mapped = sorted(cups.found(), key=lambda cup: side * cup.pan)   # tagged as found: "2 unknown -36°"
+            self.scene.pans, self.scene.cups = [cup.pan for cup in mapped], []
             self.detail = (f"Looking for every cup, stopping every {step:.0f}°: pan "
                            f"{self.arm.pos['shoulder_pan']:+.0f}° of {first:+.0f}..{last:+.0f}°, look {looks} of "
-                           f"{len(stops)}, {len(seen)} sightings so far.")
+                           f"{len(stops)}; {len(mapped)} cup(s) so far"
+                           + "".join(f"{', ' if k else ': '}{cup.pan:+.0f}°" for k, cup in enumerate(mapped)) + ".")
         self.arm.hold()
-        groups: list[list[float]] = []
-        for pan in sorted(seen):
-            if groups and pan - groups[-1][-1] <= c.same_cup_deg:
-                groups[-1].append(pan)
-            else:
-                groups.append([pan])
-        return [float(np.median(g)) for g in groups if len(g) >= needed]
+        kept = cups.found(c.survey_min_sightings)
+        once = sorted((cup for cup in cups.found() if cup not in kept), key=lambda cup: -cup.evidence)
+        layout = self.scene.layout
+        if once and layout is not None and isinstance(layout.cups(len(kept)), str):
+            # Fewer cups seen twice than were described: the detector missed one in a picture. Count the cups seen
+            # once too, the most certain first, until the layout fits (no extra looks: a demo has 3 minutes).
+            for extra in [once[:n] for n in range(1, len(once) + 1)]:
+                if not isinstance(layout.cups(len(kept) + len(extra)), str):
+                    self.say("counting too, seen in only one picture: a cup at pan "
+                             + ", ".join(f"{cup.pan:+.0f}°" for cup in extra))
+                    kept = sorted(kept + extra, key=lambda cup: cup.pan)
+                    once = once[len(extra):]
+                    break
+        if once:
+            self.say("not counted, seen in only one picture: a cup at pan "
+                     + ", ".join(f"{cup.pan:+.0f}°" for cup in once))
+        return [cup.pan for cup in kept]
+
+    def _survey_sightings(self, found: list) -> list[tuple[float, float, float | None]]:
+        """Survey's sightings in the last _detect: (the pan that would centre the cup, its bearing from the picture's
+        centre, how far out it stands or None) for every box up to cups.survey_view_deg out and not cut off by the
+        picture's side (a cut-off cup's box is not centred on the cup)."""
+        c, width = self.cfg.cups, self.view.get("width")
+        if not found or not width:
+            return []
+        pan, out = self.view["detected_pan"], []
+        for d in found:
+            if d.box[0] <= 0.01 * width or d.box[2] >= 0.99 * width:
+                continue
+            bearing = vision.bearing_deg(d.centre[0], width, self.cfg.cameras.wrist.hfov_deg)
+            if abs(bearing) <= c.survey_view_deg:
+                out.append((pan + self.cfg.check.pan_sign * bearing, bearing, None))
+        return out
 
     async def _cups_by_hand(self) -> list[float]:
         """No cup detector: the operator turns the arm to each cup and presses Cup here, then Cups done."""

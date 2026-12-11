@@ -79,10 +79,12 @@ menu:
 cups:
   left_is: robot          # whose left "the milk is on the left" means: robot (seen from behind the arm) or person
                           # (someone facing the robot across the table)
-  centre_band_deg: 15     # Survey counts a sighting only this near the picture's centre (the lens bends the edges)
+  centre_band_deg: 15     # Check counts a sighting only this near the picture's centre (the lens bends the edges)
   same_cup_deg: 8         # sightings this close in pan are the same cup
-  min_looks: 3            # ... and a cup needs at least this many (Survey: as many as its steps allow, at least 1)
   survey_step_deg: 30     # Survey stops to look every this many degrees (a demo has 3 minutes: CLAUDE.md)
+  survey_view_deg: 45     # ... and counts every cup up to this far from the picture's centre (not cut off by its side)
+  survey_match_deg: 12    # ... a cup seen this near one already found is that one again (never two boxes of one picture)
+  survey_min_sightings: 2 # ... and a cup needs this many pictures (at 30° steps each is in view of 2-4)
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
   held_pct: [5, 45]       # Verify: the gripper stopped this far open = a cup between the jaws
 
