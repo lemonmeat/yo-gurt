@@ -30,8 +30,9 @@ MAGENTA, ORANGE, RED = (239, 70, 217), (22, 115, 249), (68, 68, 239)
 PURPLE = (247, 85, 168)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 # One colour per thing a cup can hold; static/index.html uses the same ones for its cup list.
-SKY, PINK = (248, 189, 56), (182, 114, 244)
-CUP_COLOURS = {"coffee": ORANGE, "milk": WHITE, "sugar": SKY, "chocolate": PINK, "target": YELLOW, "unknown": GREY}
+# Coffee is a roast brown, not the orange that marks the arm.
+SKY, PINK, COFFEE = (248, 189, 56), (182, 114, 244), (90, 131, 180)
+CUP_COLOURS = {"coffee": COFFEE, "milk": WHITE, "sugar": SKY, "chocolate": PINK, "target": YELLOW, "unknown": GREY}
 
 
 def _cup_text(tag: dict) -> tuple[str, tuple]:
@@ -40,7 +41,8 @@ def _cup_text(tag: dict) -> tuple[str, tuple]:
     extra = {"now": " NOW", "held": " HELD", "poured": " poured", "unused": " (not needed)"}.get(tag["role"], "")
     guessed = " (guessed)" if tag["guessed"] else ""
     colour = GREY if tag["role"] in ("poured", "unused") else CUP_COLOURS.get(tag["what"], GREY)
-    return f"{tag['k'] + 1} {name}{guessed}{extra}", colour
+    far = "" if tag.get("reach_cm") is None else f" {tag['reach_cm']:.0f}cm"
+    return f"{tag['k'] + 1} {name}{guessed}{far}{extra}", colour
 
 
 def _tag_label(img, text: str, x: int, y: int, colour, used: list, scale: float = 0.45, step: int = 20) -> None:
