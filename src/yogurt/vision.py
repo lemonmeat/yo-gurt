@@ -4,6 +4,9 @@ Base camera:  faces, where each one is (as a shoulder_pan angle) and how much it
 Wrist camera: yogurt cups (detector) and yes/no questions about the gripper (classifiers).
 """
 
+from __future__ import annotations
+
+import json
 import logging
 import math
 import threading
@@ -34,6 +37,71 @@ def column_for(bearing: float, width: int, hfov_deg: float) -> float:
     """Image column of a bearing (the inverse of bearing_deg)."""
     focal = (width / 2) / math.tan(math.radians(hfov_deg) / 2)
     return width / 2 + focal * math.tan(math.radians(max(-85.0, min(85.0, bearing))))
+
+
+class Lens:
+    """Where each column of a camera's picture points. A wide-angle lens is not a pinhole: the further out in the
+    picture, the more it squeezes the view, so a cup's box moves across the picture in uneven steps as the arm turns,
+    and the pinhole formula (bearing_deg) puts cups near the sides at the wrong angle. Until measured, the pinhole
+    guess stands. Measured, the bearing is an odd polynomial a1 u + a3 u^3 + a5 u^5 of u, the column from the centre
+    as a fraction of half the width, fitted to pictures of a cup taken at known turns of the arm (Calibrate lens,
+    and every time Check or a click on a cup centres one)."""
+
+    def __init__(self, hfov_deg: float, coeffs: list[float] | None = None, info: str = ""):
+        self.hfov_deg, self.coeffs, self.info = hfov_deg, coeffs, info
+        self._u = np.linspace(-1.0, 1.0, 801)
+        self._b = np.array([self._bearing_u(u) for u in self._u])
+
+    @property
+    def measured(self) -> bool:
+        return self.coeffs is not None
+
+    def _bearing_u(self, u: float) -> float:
+        if self.coeffs is None:
+            return bearing_deg((u + 1) / 2, 1, self.hfov_deg)
+        a1, a3, a5 = self.coeffs
+        return a1 * u + a3 * u ** 3 + a5 * u ** 5
+
+    def bearing(self, x: float, width: int) -> float:
+        """Angle of image column x from the optical axis; positive = right of centre."""
+        return self._bearing_u((x - width / 2) / (width / 2))
+
+    def column(self, bearing: float, width: int) -> float:
+        """Image column of a bearing (the inverse of bearing)."""
+        return width / 2 + float(np.interp(bearing, self._b, self._u)) * width / 2
+
+    def u_for(self, bearing: float) -> float:
+        return float(np.interp(bearing, self._b, self._u))
+
+    @staticmethod
+    def fit(samples: list[tuple[float, float]], hfov_deg: float) -> Lens | str:
+        """The lens from (u, true bearing) pairs; a reason instead when they cannot pin it down."""
+        if len(samples) < 8 or max(abs(u) for u, _ in samples) < 0.5:
+            return f"{len(samples)} pictures, none far enough from the centre: need 8, some past half way out"
+        u = np.array([u for u, _ in samples])
+        b = np.array([b for _, b in samples])
+        basis = np.stack([u, u ** 3, u ** 5], axis=1)
+        coeffs, *_ = np.linalg.lstsq(basis, b, rcond=None)
+        lens = Lens(hfov_deg, [float(c) for c in coeffs])
+        if np.any(np.diff(lens._b) <= 0):
+            return "the fitted lens folds back on itself: the pictures disagree (was a different cup picked up?)"
+        rms = float(np.sqrt(np.mean((basis @ coeffs - b) ** 2)))
+        pinhole = Lens(hfov_deg)
+        rms_pin = float(np.sqrt(np.mean([(pinhole._bearing_u(x) - y) ** 2 for x, y in samples])))
+        lens.info = (f"measured from {len(samples)} pictures: off by {rms:.1f}° on average (the pinhole guess: "
+                     f"{rms_pin:.1f}°); the picture's side is {lens._bearing_u(1.0):.0f}° out")
+        return lens
+
+    def save(self, path) -> None:
+        Path(path).write_text(json.dumps({"coeffs": self.coeffs, "info": self.info}, indent=1))
+
+    @staticmethod
+    def load(path, hfov_deg: float) -> Lens:
+        try:
+            data = json.loads(Path(path).read_text())
+            return Lens(hfov_deg, data["coeffs"], data.get("info", ""))
+        except (OSError, ValueError, KeyError, TypeError):
+            return Lens(hfov_deg)
 
 
 def gripper_box_pixels(width: int, height: int, box) -> tuple[int, int, int, int]:

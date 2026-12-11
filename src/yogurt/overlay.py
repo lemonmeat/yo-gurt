@@ -184,7 +184,7 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         colour, text = (YELLOW if i == 0 else GREY), f"{label} {score:.2f}"
         tag = None
         if level and view.get("detected_pan") is not None and view.get("width"):
-            bearing = vision.bearing_deg((box[0] + box[2]) / 2, view["width"], hfov)
+            bearing = brain.wrist_lens.bearing((box[0] + box[2]) / 2, view["width"])
             tag = _which_cup(view["detected_pan"] + sign * bearing, tags, tolerance)
         elif i == 0 and brain.state == "GRASP":   # the grasp follows the box nearest the middle: the cup it is after
             tag = next((t for t in tags if t["role"] == "now"), None)
@@ -203,7 +203,7 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
                 continue
             bearing = sign * (tag["pan"] - brain.arm.pos["shoulder_pan"])
             if abs(bearing) < hfov / 2:
-                x = int(vision.column_for(bearing, width, hfov))
+                x = int(brain.wrist_lens.column(bearing, width))
                 text, colour = _cup_text(tag)
                 cv2.drawMarker(img, (x, 12), colour, cv2.MARKER_TRIANGLE_DOWN, 16, 2)
                 _tag_label(img, text, x - 20, 38, colour, used, step=-20)

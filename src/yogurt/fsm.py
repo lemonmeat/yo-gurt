@@ -41,6 +41,8 @@ from .parse import Command, Layout, Plan, amounts, models_for, parse_command, pa
 from .talk import Talker, addressed
 
 log = logging.getLogger("yogurt.fsm")
+LENS_FILE = "models/wrist_lens.json"                  # the wrist camera's lens, measured (vision.Lens)
+LENS_SAMPLES = "models/wrist_lens_samples.jsonl"      # every picture it was measured from: (u, true bearing)
 
 
 def central(found: list, width: int) -> list:
@@ -135,6 +137,7 @@ class Brain:
     def __init__(self, cfg, arm: Arm, mic: audio.Mic, wrist, base):
         self.cfg, self.arm, self.mic, self.wrist, self.base = cfg, arm, mic, wrist, base
         self.faces = vision.FaceTracker(cfg.cameras.base.hfov_deg, cfg.base_camera.forget_s, cfg.base_camera.same_face)
+        self.wrist_lens = vision.Lens.load(LENS_FILE, cfg.cameras.wrist.hfov_deg)
         self.wrist_faces = vision.PixelFaceTracker(cfg.wrist_faces)   # by pixel, in WRIST_FACE_STATES
         self.base_face_perf = vision.Perf()   # the base camera's face tracking, timed alongside the wrist's
         self.asr = audio.Transcriber(cfg)
@@ -465,7 +468,12 @@ class Brain:
         log.info("[%s] %s", self.state, heard)
         self.talker.speak(text)
 
+    IDLE_ONLY = ("look_cup", "calibrate_lens")   # they move the arm: pressed in any other state, they are dropped
+
     def signal(self, name: str, value=True) -> None:
+        if name in self.IDLE_ONLY and self.state != "IDLE":
+            self.say(f"{name.replace('_', ' ')} works only in Idle: not done")
+            return
         self.signals[name] = value
 
     def take(self, name: str):
@@ -745,6 +753,10 @@ class Brain:
         await self.arm.goto(self.pose("idle"))
         entered, hits = time.monotonic(), 0
         while True:
+            if (k := self.take("look_cup")) is not None:   # a cup's name under the wrist camera was clicked
+                await self._look_at_cup(int(k))
+            if self.take("calibrate_lens"):
+                await self._calibrate_lens()
             now = time.monotonic()
             if self.autopilot.enabled and now - entered > 1.5 and self._autopilot_ready():
                 self.say(f"autopilot: attempt {self.autopilot.done + 1} of {self.autopilot.attempts}")
@@ -1054,7 +1066,7 @@ class Brain:
         for d in found:
             if d.box[0] <= 0.01 * width or d.box[2] >= 0.99 * width:
                 continue
-            bearing = vision.bearing_deg(d.centre[0], width, self.cfg.cameras.wrist.hfov_deg)
+            bearing = self.wrist_lens.bearing(d.centre[0], width)
             if abs(bearing) <= c.survey_view_deg:
                 out.append((pan + self.cfg.check.pan_sign * bearing, bearing, None))
         return out
@@ -1235,6 +1247,7 @@ class Brain:
         """Turn until the cup sits on the wrist camera's centre line. One look, one correction, repeat."""
         cfg = self.cfg.check
         deadline, misses = time.monotonic() + cfg.center_timeout_s, 0
+        pictures = []   # (u, pan) of the cup in each picture: once centred, where the lens put it against the truth
         while time.monotonic() < deadline:
             await asyncio.sleep(0.2)  # let the picture settle after the last move
             found = await self._detect()
@@ -1246,17 +1259,98 @@ class Brain:
             misses = 0
             width = self.view["width"]
             # The cup nearest the centre line: Check turned towards it, and its neighbours are in view too.
-            offset = (central(found, width)[0].centre[0] - width / 2) / width  # fraction of the width, + = right
+            x = central(found, width)[0].centre[0]
+            offset = (x - width / 2) / width  # fraction of the width, + = right
             self.view["offset"] = offset
+            pictures.append(((x - width / 2) / (width / 2), self.view["detected_pan"]))
             if abs(offset) <= cfg.center_tolerance:
+                self._lens_samples(pictures, self.view["detected_pan"])
                 return True
-            turn = cfg.pan_sign * offset * self.cfg.cameras.wrist.hfov_deg * 0.6
+            if self.wrist_lens.measured:   # the measured lens says how far the cup is: one turn, about
+                turn = cfg.pan_sign * self.wrist_lens.bearing(x, width)
+            else:                          # the pinhole guess overshoots on a wide lens: turn part of the way
+                turn = cfg.pan_sign * offset * self.cfg.cameras.wrist.hfov_deg * 0.6
             self.detail = (f"Cup is {abs(offset) * 100:.0f}% of the picture to the {'right' if offset > 0 else 'left'} "
                            f"of centre: turning {turn:+.1f}°.")
             await self.arm.goto({"shoulder_pan": self.arm.pos["shoulder_pan"] + turn})
         self.request.centre_failures += 1
         self.say("lost the cup while centring on it")
         return False
+
+    def _lens_samples(self, pictures: list[tuple[float, float]], centred_pan: float) -> None:
+        """Pictures of one cup on the way to centring it: in each, the cup stood centred_pan - pan from the axis.
+        Kept for Calibrate lens (only from a level camera, as in Survey: rolled or tipped, columns mean else)."""
+        if not self.camera_like_survey():
+            return
+        sign = self.cfg.check.pan_sign
+        rows = [{"u": round(u, 4), "bearing": round(sign * (centred_pan - pan), 2)}
+                for u, pan in pictures if abs(u) > 0.05]
+        if rows:
+            with open(LENS_SAMPLES, "a") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+
+    async def _look_at_cup(self, k: int) -> None:
+        """Idle, a cup's name clicked: raise the wrist camera, turn to where Survey put the cup and centre it (the
+        detector's box on the centre line). Its pan is corrected to where it was centred. Idle again: back to rest."""
+        tags = self.cup_tags()
+        if not 0 <= k < len(tags):
+            self.say(f"no cup {k + 1}: Survey has found {len(tags)}")
+            return
+        name, old = f"cup {k + 1} ({tags[k]['what']})", self.scene.pans[k]
+        self.detail = f"Turning to {name} at pan {old:+.0f}°."
+        await self.arm.goto(self.pose("survey", pan=old))
+        if self.detector is None:
+            self.say(f"turned to {name} where Survey put it (no cup detector to centre it)")
+            return
+        if await self._centre():
+            pan = self.view["detected_pan"]
+            self.scene.pans[k] = pan
+            self.say(f"{name} centred at pan {pan:+.1f}° (Survey had {old:+.1f}°); press Idle to go back to rest")
+
+    async def _calibrate_lens(self) -> None:
+        """Measure the wrist camera's lens: centre a cup, then turn 5° at a time until it leaves the picture on one
+        side and then the other, and fit the lens to where the cup appeared (vision.Lens), with every picture kept
+        from earlier centrings. About 30 s; once per camera, never in a demo. Needs a cup in front of the camera."""
+        cfg, sign = self.cfg.check, self.cfg.check.pan_sign
+        await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
+        if self.detector is None or not await self._centre():
+            self.say("calibrating the lens needs a cup in front of the wrist camera: none was centred")
+            return
+        centre, lens, pictures = self.view["detected_pan"], self.wrist_lens, []
+        for side in (1, -1):
+            last_u, last_truth = 0.0, 0.0
+            for step in range(1, 14):
+                await self.arm.goto({"shoulder_pan": centre + side * 5 * step})
+                await asyncio.sleep(0.15)
+                found, width = await self._detect(), self.view["width"]
+                pan = self.view["detected_pan"]
+                truth = sign * (centre - pan)                  # the cup's true bearing in this picture
+                expect = last_u + lens.u_for(truth) - lens.u_for(last_truth)   # where it should have moved to
+                near = [(abs(u - expect), u) for d in found
+                        if d.box[0] > 0.01 * width and d.box[2] < 0.99 * width
+                        for u in [(d.centre[0] - width / 2) / (width / 2)]]
+                best = min(near, default=None)
+                self.detail = (f"Measuring the lens: {len(pictures)} pictures, the cup {abs(truth):.0f}° to the "
+                               f"{'right' if truth > 0 else 'left'} of the axis.")
+                if best is None or best[0] > 0.12:   # it left the picture (or is cut off by its side)
+                    break
+                last_u, last_truth = best[1], truth
+                pictures.append((last_u, pan))
+        await self.arm.goto({"shoulder_pan": centre})
+        self._lens_samples(pictures, centre)
+        samples = []
+        with open(LENS_SAMPLES, "a+") as f:
+            f.seek(0)
+            for line in f:
+                row = json.loads(line)
+                samples.append((row["u"], row["bearing"]))
+        fitted = vision.Lens.fit(samples, self.cfg.cameras.wrist.hfov_deg)
+        if isinstance(fitted, str):
+            self.say(f"lens not measured: {fitted}")
+            return
+        fitted.save(LENS_FILE)
+        self.wrist_lens = fitted
+        self.say(f"wrist lens {fitted.info}")
 
     def _watch_gripper(self, gripper: float) -> None:
         """Remember the arm pose at the moment the gripper closes: that is where the cup stood."""

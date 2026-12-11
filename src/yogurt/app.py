@@ -146,6 +146,8 @@ def make_app(cfg, brain: Brain) -> web.Application:
             "models": brain.models,
             "hardware": {
                 "wrist camera": brain.wrist.error or "ok", "base camera": brain.base.error or "ok",
+                "wrist lens": f"ok, {brain.wrist_lens.info}" if brain.wrist_lens.measured else
+                "missing: not measured, the pinhole guess (Calibrate lens, with a cup in front of the wrist camera)",
                 "microphone": mic_note or f"ok (level {mic.level:.3f}, room {mic.noise:.3f})",
                 "speech-to-text": brain.asr.error or ("ready" if brain.asr.model else "loading…"),
                 "language model": brain.slm_status,

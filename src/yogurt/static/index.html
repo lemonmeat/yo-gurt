@@ -94,6 +94,9 @@
   .cupchip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; border-radius:6px; border:1px solid var(--g800);
              background:var(--g900); color:var(--g200); }
   .cupchip i { width:8px; height:8px; border-radius:50%; flex:none; }
+  button.cupchip { font:inherit; cursor:pointer; }
+  button.cupchip:hover:not(:disabled) { border-color:currentColor; }
+  button.cupchip:disabled { cursor:default; }
   .cupchip.now, .cupchip.held { border-color:currentColor; }
   .cupchip.poured, .cupchip.unused { opacity:.5; }
   .cupchip small { font-size:12px; color:var(--g400); }
@@ -246,7 +249,8 @@
     <div class="row"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart"></select>
       <span class="note" id="detector-note"></span></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i"><use href="#i-redo"/></svg>Reconnect hardware</button>
-      <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button></div>
+      <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button>
+      <button class="btn" data-signal="calibrate_lens" data-in="IDLE" title="Idle only, with a cup in front of the wrist camera: centres it, then turns 5° at a time until it leaves the picture on each side, and measures where the wide lens puts things (about 30 s; once per camera)">Calibrate lens</button></div>
   </section>
 
   <section class="card pad c8">
@@ -309,6 +313,10 @@ document.addEventListener("keydown", e => {
 // ---- stand-in buttons ----
 document.querySelectorAll("[data-signal]").forEach(b => b.onclick = () =>
   post("/api/signal", {name:b.dataset.signal, value:b.dataset.value === undefined ? true : b.dataset.value === "true"}).catch(() => {}));
+$("cupstrip").addEventListener("click", e => {   // a cup's name: centre the wrist camera on it (Idle)
+  const chip = e.target.closest("button[data-cup]");
+  if (chip && !chip.disabled) post("/api/signal", {name:"look_cup", value:Number(chip.dataset.cup)}).catch(() => {});
+});
 $("send").onclick = () => { const v = $("command").value.trim(); if (v) post("/api/signal", {name:"command", value:v}).catch(() => {}); };
 $("command").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
 $("send-layout").onclick = () => { const v = $("layout").value.trim(); if (v) post("/api/signal", {name:"layout", value:v}).catch(() => {}); };
@@ -372,7 +380,8 @@ function renderCups(tags) {
       + `<span class="said">not found on the table yet (Survey)</span>`);
     return;
   }
-  setHTML($("cupstrip"), tags.map(t => `<span class="cupchip ${t.role}" style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°, ${t.reach_cm == null ? "distance not measured" : t.reach_cm.toFixed(0) + " cm out"}"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:var(--g200)">${t.k + 1} ${cupName(t)}</span>${t.reach_cm == null ? "" : ` <small>${t.reach_cm.toFixed(0)} cm</small>`}${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</span>`).join(""));
+  const idle = S.state === "IDLE";   // a click centres the wrist camera on that cup (Idle only: the arm moves)
+  setHTML($("cupstrip"), tags.map(t => `<button class="cupchip ${t.role}" data-cup="${t.k}" ${idle ? "" : "disabled"} style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°, ${t.reach_cm == null ? "distance not measured" : t.reach_cm.toFixed(0) + " cm out"}${idle ? " - click to centre the wrist camera on it" : " - in Idle, a click centres the wrist camera on it"}"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:var(--g200)">${t.k + 1} ${cupName(t)}</span>${t.reach_cm == null ? "" : ` <small>${t.reach_cm.toFixed(0)} cm</small>`}${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</button>`).join(""));
 }
 const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` class="${cls}"` : ""}>${v}</td></tr>`).join("");
 
