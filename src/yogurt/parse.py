@@ -1,7 +1,8 @@
-"""Understand what people say with a small language model running locally, and turn it into a recipe plan.
+"""Understand what people say with a language model, and turn it into a recipe plan.
 
-Talks to any Ollama-compatible server (Ollama on the laptop or Pi, hailo-ollama on an AI HAT+ 2). Two questions,
-each answered in a fixed JSON shape:
+Each question goes to the models listed for it in config slm (models_for), tried in order until one answers: a
+hosted model on OpenRouter, or the local one on any Ollama-compatible server (Ollama on the laptop or Pi,
+hailo-ollama on an AI HAT+ 2). Two questions, each answered in a fixed JSON shape:
 
 parse_command  an order ("Gurt, a mocha with extra sugar for her"): which drink from the menu (config menu), any
                changes to how much of an ingredient goes in, and the word the speaker used for who gets it ("me",
@@ -19,9 +20,15 @@ make and the target cup, or the reason the drink cannot be made.
 """
 
 import json
+import logging
 import re
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+
+from . import config
+
+log = logging.getLogger(__name__)
 
 INGREDIENTS = ("coffee", "milk", "chocolate", "sugar")
 LEVELS = ("none", "little", "normal", "lots")   # how much of an ingredient; the seconds per level are in config pour
@@ -110,12 +117,14 @@ class Command:
     recipient_words: str = ""   # what the model picked out of the sentence, e.g. "him"
     drink: str = "none"         # a menu name, "custom" or "none"
     changes: dict[str, str] = field(default_factory=dict)   # ingredient -> level, where the order changes the menu
+    model: str = ""             # the language model that answered ("": none was asked)
 
 
 @dataclass
 class Layout:
     text: str
     mentions: list[tuple[str, str]]   # (ingredient or "target", one of WHERE), in the order they were said
+    model: str = ""                   # the language model that answered ("": the word rules read it)
 
     @property
     def missing(self) -> list[str]:
@@ -186,17 +195,85 @@ class Plan:
     skipped: list[str]                   # ingredients the drink wants that are not on the table
 
 
-def _ask(messages: list[dict], schema: dict, url: str, model: str, timeout_s: float, num_predict: int) -> dict:
-    """One question to the language model; the JSON it answers. Blocking: call it from a worker thread."""
-    body = {"model": model, "messages": messages, "stream": False, "format": schema,
-            "options": {"temperature": 0, "num_predict": num_predict}, "keep_alive": "1h"}
-    request = urllib.request.Request(f"{url}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return json.loads(json.loads(response.read())["message"]["content"])
-    except Exception as e:
-        raise RuntimeError(f"language model '{model}' at {url} did not answer ({e}) - is Ollama running "
-                           f"and has `ollama pull {model}` been done?") from e
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_KEYS = ("OPENROUTER_API", "OPENROUTER_API_KEY")   # the key's name in .env or the environment
+
+
+@dataclass(frozen=True)
+class LanguageModel:
+    """One model that can answer: on an Ollama-compatible server at url, or on OpenRouter (url "")."""
+    name: str           # "gemma3:1b", "google/gemini-2.5-flash-lite", ...
+    url: str = ""
+    timeout_s: float = 60
+
+    def ask(self, messages: list[dict], schema: dict, num_predict: int) -> dict:
+        """The JSON this model answers. Blocking: call it from a worker thread."""
+        if self.url:
+            body = {"model": self.name, "messages": messages, "stream": False, "format": schema,
+                    "options": {"temperature": 0, "num_predict": num_predict}, "keep_alive": "1h"}
+            request = urllib.request.Request(f"{self.url}/api/chat", json.dumps(body).encode(),
+                                             {"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                    return json.loads(json.loads(response.read())["message"]["content"])
+            except Exception as e:
+                raise RuntimeError(f"{e} - is Ollama running at {self.url} and has `ollama pull {self.name}` been "
+                                   f"done?") from e
+        key = next((k for name in OPENROUTER_KEYS if (k := config.secret(name))), "")
+        if not key:
+            raise RuntimeError(f"no OpenRouter key: put {OPENROUTER_KEYS[0]}=<key> in .env")
+        body = {"model": self.name, "messages": messages, "temperature": 0, "max_tokens": num_predict,
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "answer", "strict": True, "schema": _strict(schema)}},
+                "provider": {"require_parameters": True, "sort": "latency"}}
+        request = urllib.request.Request(OPENROUTER_URL, json.dumps(body).encode(),
+                                         {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                text = json.loads(response.read())["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as e:   # 402: the key's credit is used up
+            raise RuntimeError(f"OpenRouter said {e.code}: {e.read().decode(errors='replace')[:200]}") from e
+        except Exception as e:
+            raise RuntimeError(f"OpenRouter did not answer ({e})") from e
+        return json.loads(text.removeprefix("```json").removesuffix("```"))
+
+
+def _strict(schema):
+    """OpenRouter's strict JSON schemas want every object closed."""
+    if isinstance(schema, dict):
+        closed = {k: _strict(v) for k, v in schema.items()}
+        if closed.get("type") == "object":
+            closed["additionalProperties"] = False
+        return closed
+    return [_strict(v) for v in schema] if isinstance(schema, list) else schema
+
+
+def models_for(slm: dict, step: str) -> list[LanguageModel]:
+    """The models config slm lists for a step ("order", "layout"), in the order to try them: "local" is the
+    Ollama model (slm.model at slm.url), "openrouter:<model id>" a model on OpenRouter. Default: only "local"."""
+    models = []
+    for choice in slm.get(step) or ["local"]:
+        if choice == "local":
+            models.append(LanguageModel(slm["model"], slm["url"], slm.get("timeout_s", 60)))
+        elif choice.startswith("openrouter:"):
+            models.append(LanguageModel(choice.removeprefix("openrouter:"), "", slm.get("api_timeout_s", 5)))
+        else:
+            raise SystemExit(f"slm.{step}: '{choice}' is neither 'local' nor 'openrouter:<model id>'")
+    return models
+
+
+def _ask(messages: list[dict], schema: dict, models: list[LanguageModel], num_predict: int) -> tuple[dict, str]:
+    """The JSON the first model that answers gives, and that model's name. Raises RuntimeError if none answers."""
+    failed = []
+    for model in models:
+        try:
+            answer = model.ask(messages, schema, num_predict)
+        except (RuntimeError, ValueError, KeyError, IndexError) as e:   # ValueError: not JSON
+            failed.append(f"{model.name}: {e}")
+            log.warning("language model %s failed: %s", model.name, e)
+            continue
+        return answer, model.name
+    raise RuntimeError("no language model answered (" + "; ".join(failed) + ")")
 
 
 def _chat(system: str, examples: list[tuple[str, dict]], text: str) -> list[dict]:
@@ -206,8 +283,8 @@ def _chat(system: str, examples: list[tuple[str, dict]], text: str) -> list[dict
     return messages + [{"role": "user", "content": text}]
 
 
-def parse_command(text: str, url: str, model: str, drinks: list[str], timeout_s: float = 60) -> Command:
-    """What was asked for. drinks: the menu's drink names. Raises RuntimeError if the model server is unreachable."""
+def parse_command(text: str, models: list[LanguageModel], drinks: list[str]) -> Command:
+    """What was asked for. drinks: the menu's drink names. Raises RuntimeError if no model answers."""
     if not text.strip():
         return Command(text, "nothing")
     names = [*drinks, "custom", "none"]
@@ -220,7 +297,7 @@ def parse_command(text: str, url: str, model: str, drinks: list[str], timeout_s:
                         "recipient": a["recipient"]})
                 for said, a in ORDER_EXAMPLES if a["drink"] in names]
     system = ORDER_SYSTEM.format(drinks=", ".join(f'"{d}"' for d in drinks))
-    answer = _ask(_chat(system, examples, text), schema, url, model, timeout_s, 80)
+    answer, model = _ask(_chat(system, examples, text), schema, models, 80)
     words = str(answer.get("recipient", "")).strip()
     if words.lower() not in text.lower():  # the model must copy the word from the sentence, not invent one
         words = ""
@@ -231,7 +308,7 @@ def parse_command(text: str, url: str, model: str, drinks: list[str], timeout_s:
     changes = {i: answer[i] for i in INGREDIENTS if answer.get(i) in LEVELS and any(w in said for w in NAMED[i])}
     if kind == "drink" and drink == "none" and not changes:
         kind = "nothing"   # "make me something": nothing to go on
-    return Command(text, kind, "speaker" if is_self else "someone_else", words, drink, changes)
+    return Command(text, kind, "speaker" if is_self else "someone_else", words, drink, changes, model)
 
 
 # Plain word rules for the usual ways of saying the layout (read_layout); the language model is asked only when
@@ -296,9 +373,9 @@ def read_layout(text: str) -> Layout | None:
     return Layout(text, mentions) if any(where != "missing" for _, where in mentions) else None
 
 
-def parse_layout(text: str, url: str, model: str, timeout_s: float = 60) -> Layout:
-    """Which cup holds what, as mentioned: by word rules (read_layout), else by asking the language model. Raises
-    RuntimeError if the model is needed and its server is unreachable."""
+def parse_layout(text: str, models: list[LanguageModel]) -> Layout:
+    """Which cup holds what, as mentioned: by word rules (read_layout), else by asking a language model. Raises
+    RuntimeError if a model is needed and none answers."""
     if not text.strip():
         return Layout(text, [])
     if (layout := read_layout(text)) is not None:
@@ -308,14 +385,14 @@ def parse_layout(text: str, url: str, model: str, timeout_s: float = 60) -> Layo
         "type": "object", "required": ["what", "where"], "properties": {
             "what": {"type": "string", "enum": whats}, "where": {"type": "string", "enum": list(WHERE)}}}}}}
     examples = [(said, {"mentions": [{"what": w, "where": p} for w, p in m]}) for said, m in LAYOUT_EXAMPLES]
-    answer = _ask(_chat(LAYOUT_SYSTEM, examples, text), schema, url, model, timeout_s, 200)
+    answer, model = _ask(_chat(LAYOUT_SYSTEM, examples, text), schema, models, 200)
     mentions, seen = [], set()
     for m in answer.get("mentions", []):
         what, where = m.get("what"), m.get("where")
         if what in whats and where in WHERE and what not in seen:   # a repeat is the model talking to itself
             seen.add(what)
             mentions.append((what, where))
-    return Layout(text, mentions)
+    return Layout(text, mentions, model)
 
 
 def amounts(command: Command, menu: dict) -> dict[str, str]:

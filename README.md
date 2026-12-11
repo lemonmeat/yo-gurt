@@ -146,6 +146,8 @@ sudo apt install libportaudio2                # microphone and loudspeaker
 curl -LsSf https://astral.sh/uv/install.sh | sh
 curl -fsSL https://ollama.com/install.sh | sh && ollama pull gemma3:1b
 git clone <this repo> && cd yo-gurt && uv sync
+echo 'OPENROUTER_API=<key>' > .env  # optional: orders and layouts read by a hosted model in
+                                    # ~0.5 s instead of 11-53 s (config slm.order, slm.layout)
 # copy models/ from the laptop, then:
 uv run yogurt pi          # http://<pi-address>:8080 from the laptop, gurt / gurt
 ```

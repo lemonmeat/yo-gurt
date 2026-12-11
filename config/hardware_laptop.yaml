@@ -64,3 +64,12 @@ slm:
   # Any Ollama-compatible server: Ollama itself, or hailo-ollama on an AI HAT+ 2.
   url: http://127.0.0.1:11434
   model: gemma3:1b
+  timeout_s: 60           # how long a local answer may take (gemma3:1b on gurt: 11-53 s, 2026-12-11)
+  # Which models answer each step, tried in order until one answers. "local": the model above. "openrouter:<model
+  # id>": a model on OpenRouter, with the key OPENROUTER_API from .env (or the environment); without a key, or
+  # offline, or past api_timeout_s, the next model answers. Measured from gurt 2026-12-11 on 15 orders and 8
+  # layouts the word rules cannot read: google/gemini-2.5-flash-lite got 15/15 and 7/8 in 0.45 s a call (p90
+  # 0.56 s), $0.00007 a call; llama-3.1-8b, gemma-3-12b, mistral-small-3.2, gpt-4.1-nano, gpt-4o-mini did worse.
+  order: [openrouter:google/gemini-2.5-flash-lite, local]
+  layout: [openrouter:google/gemini-2.5-flash-lite, local]
+  api_timeout_s: 5        # 10x its p90: past this the local model is asked instead

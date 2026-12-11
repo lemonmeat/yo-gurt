@@ -64,6 +64,19 @@ def save_poses(poses: dict) -> None:
     POSES_FILE.write_text(POSES_HEADER + yaml.safe_dump(plain, sort_keys=False))
 
 
+def secret(name: str) -> str:
+    """A key such as OPENROUTER_API: from the environment, else from the repository's .env (NAME=value lines,
+    never committed); "" if neither has it."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env = ROOT / ".env"
+    for line in env.read_text().splitlines() if env.exists() else []:
+        key, _, value = line.strip().removeprefix("export ").partition("=")
+        if key.strip() == name:
+            return value.strip().strip("\"'")
+    return ""
+
+
 def path(relative: str) -> Path:
     """Resolve a path from the config files against the repository root."""
     return (ROOT / relative).resolve()

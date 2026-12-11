@@ -27,7 +27,7 @@ import random
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -37,7 +37,7 @@ from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .cupmap import CupMap
 from .grasp import HeldRule, Look, Start, progress, servo_step
-from .parse import Command, Layout, Plan, amounts, parse_command, parse_layout, plan_recipe
+from .parse import Command, Layout, Plan, amounts, models_for, parse_command, parse_layout, plan_recipe
 from .talk import Talker, addressed
 
 log = logging.getLogger("yogurt.fsm")
@@ -155,6 +155,8 @@ class Brain:
         self._why = ""
         self._gripper_closed = False
         self.slm_status = "loading…"
+        self.language_models = {step: models_for(cfg.slm, step) for step in ("order", "layout")}
+        self._slm_answered: dict[str, str] = {}   # step -> the model that last answered it
         self.cube_track = vision.CubeTrack(100)   # the Lab's live cube tracking (_track_cube)
         self.tracking = 0                         # how many tracked wrist feeds are open
         self.switching_policy = False
@@ -170,12 +172,25 @@ class Brain:
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
 
     def _warm_up_language_model(self) -> None:
-        """Ask the language model one question now, so the first real command does not wait for it to load."""
+        """Ask each step's models one question now, so the first real command does not wait for a local model to
+        load, and a missing key or used-up credit shows on the main page before anyone orders."""
+        warmed: dict[tuple, str] = {}
         try:
-            parse_command("make me a latte", self.cfg.slm.url, self.cfg.slm.model, list(self.cfg.menu), timeout_s=180)
-            self.slm_status = f"ready ({self.cfg.slm.model})"
+            for step, models in self.language_models.items():
+                if tuple(models) not in warmed:
+                    slow = [replace(m, timeout_s=max(m.timeout_s, 180)) for m in models]   # a local one loads first
+                    warmed[tuple(models)] = parse_command("make me a latte", slow, list(self.cfg.menu)).model
+                self._slm_answered_by(step, warmed[tuple(models)])
         except RuntimeError as e:
             self.slm_status = str(e)
+
+    def _slm_answered_by(self, step: str, model: str) -> None:
+        """Show on the main page which model answers each step ("": the word rules did, nothing changes)."""
+        if model:
+            self._slm_answered[step] = model
+        names = set(self._slm_answered.values())
+        self.slm_status = (f"ready ({names.pop()})" if len(names) == 1 else
+                           "ready (" + ", ".join(f"{s}: {m}" for s, m in self._slm_answered.items()) + ")")
 
     # ---- models -----------------------------------------------------------------------------
 
@@ -819,9 +834,9 @@ class Brain:
                 request.heard = await asyncio.to_thread(self.asr.transcribe, self.mic.audio(*request.audio))
             self.say(f"heard: “{request.heard}”")
             self.detail = f"Asking the language model what “{request.heard}” means…"
-            command = await asyncio.to_thread(parse_command, request.heard, self.cfg.slm.url, self.cfg.slm.model,
+            command = await asyncio.to_thread(parse_command, request.heard, self.language_models["order"],
                                               list(self.cfg.menu))
-            self.slm_status = f"ready ({self.cfg.slm.model})"
+            self._slm_answered_by("order", command.model)
         except RuntimeError as e:
             if "language model" in str(e):
                 self.slm_status = str(e)
@@ -914,12 +929,13 @@ class Brain:
         self.say(f"cups: “{text}”")
         self.detail = f"Asking the language model which cup “{text}” puts where…"
         try:
-            layout = await asyncio.to_thread(parse_layout, text, self.cfg.slm.url, self.cfg.slm.model)
+            layout = await asyncio.to_thread(parse_layout, text, self.language_models["layout"])
         except RuntimeError as e:
             self.slm_status = str(e)
             self.say(str(e))
             self.talk("cannot_understand")
             return "IDLE"
+        self._slm_answered_by("layout", layout.model)
         if not any(where != "missing" for _, where in layout.mentions):
             self.say("could not make out which cup holds what")
             self.talk("layout_unclear")

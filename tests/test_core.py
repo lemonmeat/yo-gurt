@@ -34,9 +34,9 @@ def make_brain(monkeypatch) -> fsm.Brain:
     # no trained models: the operator's buttons stand in for them
     cfg.models.update({name: "models/none" for name in cfg.models if name != "act_device"})
     monkeypatch.setattr(fsm, "parse_command",
-                        lambda text, url, model, drinks, **kw: Command(text, "drink", "speaker", "me", "latte"))
+                        lambda text, models, drinks: Command(text, "drink", "speaker", "me", "latte"))
     monkeypatch.setattr(fsm, "parse_layout",   # "milk on the left, then coffee"
-                        lambda text, url, model, **kw: Layout(text, [("milk", "left"), ("coffee", "next")]))
+                        lambda text, models: Layout(text, [("milk", "left"), ("coffee", "next")]))
     monkeypatch.setattr(fsm.audio, "Transcriber", lambda cfg: SimpleNamespace(model=None, error=None))
     mic = Mic(cfg)
     monkeypatch.setattr(mic, "open", lambda: None)
