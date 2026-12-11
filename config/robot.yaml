@@ -95,7 +95,9 @@ pour:
   carry_height_m: 0.20    # carried this high, above the other cups
   height_m: 0.18          # held this high over the target cup to pour
   reach_m: null           # how far out the target cup stands; null: as far out as the cup being poured stood
-  pan_offset_deg: 0       # turn this much past the target cup, so the cup's lip, not the gripper, is over it
+  pan_offset_deg: 0       # scripted: turn this much past the target cup, so the cup's lip, not the gripper, is over
+                          # it. act: not used, Carry stops right over the target cup, where pour takes start;
+                          # pour takes record the pan relative to that start, and the policy sees its start as 0
   tilt_deg: 100           # wrist_roll turned by this much to tip the cup ...
   roll_sign: 1            # ... this way (+1: wrist_roll up)
   tilt_speed_dps: 40
@@ -123,6 +125,7 @@ check:
   pan_max_deg: 90
   sweep_speed_dps: 20
   confidence: 0.35        # detector score needed to count as a yogurt cup
+  labels: null            # detector labels that count, e.g. [cup]; null: yogurt, cup and bowl (fsm.YOGURT_LABELS)
   confirm_frames: 3       # consecutive detections before the sweep stops
   center_tolerance: 0.04  # centred when the cup is within this fraction of the picture width
   center_timeout_s: 8
@@ -149,6 +152,9 @@ grasp:
   # mean pan of its own training data, from its saved stats; -34° for act_grasp/040000) wherever Check centred the
   # cube, and its pan commands are turned back by the same angle. The wrist camera turns with the base, so the cube
   # looks as in the demonstrations even at pans they never covered (they started between about -54° and -16°).
+  # Both are for policies trained on older datasets, which hold the absolute pan. A policy trained on a dataset that
+  # records the pan relative to each take's start (every dataset since 2026-12-11; its kind.json says so) always
+  # sees its start as 0. If that dataset is not on this machine it cannot be told: set pan_reference_deg: 0.
   relative_pan: true
   pan_reference_deg: null
   hybrid:

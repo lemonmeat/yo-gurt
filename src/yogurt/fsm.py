@@ -187,7 +187,7 @@ class Brain:
 
         def pour_policy(folder):
             from .grasp import GraspPolicy
-            return GraspPolicy(folder, self.cfg)
+            return GraspPolicy(folder, self.cfg, pour=True)
 
         attempt = self._load_model
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
@@ -266,7 +266,11 @@ class Brain:
             except Exception:
                 log.exception("releasing the AI HAT+ 2 before reloading the yogurt detector")
         self.detector = self._load_model("yogurt_detector",
-                                         lambda f: vision.YogurtDetector(infer.load(f), YOGURT_LABELS))
+                                         lambda f: vision.YogurtDetector(infer.load(f), self.detector_labels()))
+
+    def detector_labels(self) -> list[str]:
+        """The detector labels that count (check.labels; unset: YOGURT_LABELS). Every other box is ignored."""
+        return list(self.cfg.check.get("labels") or YOGURT_LABELS)
 
     def detectors(self) -> dict:
         """The yogurt detector choices for the UI: every .hef (AI HAT+ 2) or .onnx (CPU) under models/ whose
@@ -281,10 +285,10 @@ class Brain:
             except (OSError, ValueError, AttributeError):
                 continue
             if isinstance(names, str):   # Ultralytics' label map as text
-                labels = [label for label in YOGURT_LABELS if repr(label) in names]
+                labels = [label for label in self.detector_labels() if repr(label) in names]
             else:
                 labels = list(names.values()) if isinstance(names, dict) else list(names or [])
-            if not set(labels) & set(YOGURT_LABELS):
+            if not set(labels) & set(self.detector_labels()):
                 continue
             changed = file.stat().st_mtime
             folder = str(file.relative_to(config.ROOT))
@@ -1638,6 +1642,10 @@ class Brain:
 
         if s.get("level_start"):
             await self._level_start()
+        # The take records the pan relative to here, where it starts (a grasp: the cup centred by Check or wherever
+        # the reset left the arm; a pour: over the target cup), also the operator's correction of a policy, which
+        # started here too. Older datasets go on recording the absolute pan (lab.RELATIVE_PAN).
+        session.pan_zero = self.arm.pos["shoulder_pan"] if s.get("relative_pan") else None
         outcome, frames, noise, corrected = None, 0, None, False
         if s.get("correct"):   # HG-DAgger: the policy drives first; only the operator's takeover is recorded
             outcome = await self._policy_drives(number, pour)
@@ -1883,7 +1891,8 @@ class Brain:
             return "PUT_BACK"
         reach = p.reach_m or (kinematics.plane(request.grasp_pose)[0] if request.grasp_pose
                               else kinematics.plane(self.arm.pos)[0])
-        pan = self.scene.pans[request.plan.target] + p.pan_offset_deg
+        # The pour policy learnt its moves from right over the target cup, where its takes start (pan 0 in them).
+        pan = self.scene.pans[request.plan.target] + (p.pan_offset_deg if self.pour_policy is None else 0.0)
         self.talk("adding", level="" if level == "normal" else ("a little" if level == "little" else "lots of"),
                   ingredient=what)
         await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup")

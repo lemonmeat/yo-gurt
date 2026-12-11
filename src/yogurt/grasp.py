@@ -182,9 +182,10 @@ def wrist_image(frame: np.ndarray, width: int, height: int) -> np.ndarray:
 
 
 class GraspPolicy:
-    def __init__(self, folder: Path, cfg, detect=None):
+    def __init__(self, folder: Path, cfg, detect=None, pour: bool = False):
         """detect(bgr) -> the cube's box (x1, y1, x2, y2) in that picture, or None: needed by a policy that takes
-        the detector inputs (CUBE)."""
+        the detector inputs (CUBE). pour: the pour policy (models.act_pour); its takes always record the pan relative to
+        where each take starts, so it sees its start as 0 even when its dataset is not on this machine."""
         import torch
         from lerobot.policies.act.modeling_act import ACTPolicy
         from lerobot.policies.factory import make_pre_post_processors
@@ -230,8 +231,12 @@ class GraspPolicy:
         # pan_reference (grasp.pan_reference_deg, or the mean pan of its training data), and its pan commands are
         # turned back by the same angle. Turning the base turns the whole scene the wrist camera sees with it, so
         # a cube Check centred at any pan looks as it did in the demonstrations, outside their pans too.
-        self.relative_pan = bool(cfg.grasp.get("relative_pan", False))
-        reference = cfg.grasp.get("pan_reference_deg")
+        # A policy trained on takes recorded relative to their start (lab.RELATIVE_PAN) sees its start as 0, always.
+        from . import lab
+        trained = lab.trained_relative(folder)
+        self.trained_relative = bool(trained) or (trained is None and pour)
+        self.relative_pan = self.trained_relative or bool(cfg.grasp.get("relative_pan", False))
+        reference = 0.0 if self.trained_relative else cfg.grasp.get("pan_reference_deg")
         self.pan_reference = float(reference) if reference is not None else self._trained_mean("shoulder_pan")
         if self.relative_pan and self.pan_reference is None:
             raise ValueError("grasp.relative_pan needs grasp.pan_reference_deg: this policy has no saved state stats")

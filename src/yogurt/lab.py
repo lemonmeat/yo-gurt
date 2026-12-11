@@ -99,28 +99,60 @@ def _problem(path: Path, info: dict) -> str | None:
 
 # What a dataset demonstrates, kept beside it in <dataset>/kind.json ({"kind": "pour"}). Datasets without the file
 # are grasp demonstrations (all of them were, before pouring). A kind's policy is used through its models entry.
+# Since 2026-12-11 every new dataset records shoulder_pan relative to where each take starts (Session.add): the
+# robot's own grasp starts with the cup centred by Check, and its pour right over the target cup, wherever those
+# stand, so only the turn from there is the demonstration. kind.json says so (RELATIVE_PAN); older datasets hold the
+# absolute pan, keep recording it, and are never mixed with relative ones.
 KIND_FILE = "kind.json"
+RELATIVE_PAN = {"shoulder_pan": "relative to the take's start"}
 KINDS = {"grasp": {"model": "models.act_grasp", "what": "grasp a cup"},
          "pour": {"model": "models.act_pour", "what": "pour from a held cup into another"}}
 
 
-def kind(path: Path) -> str:
+def _kind_file(path: Path) -> dict:
     try:
-        value = json.loads((path / KIND_FILE).read_text())["kind"]
-        return value if value in KINDS else "grasp"
-    except (OSError, ValueError, KeyError, TypeError):
-        return "grasp"
+        data = json.loads((path / KIND_FILE).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def _write_kind(path: Path, value: str) -> None:
-    if value != "grasp":
-        (path / KIND_FILE).write_text(json.dumps({"kind": value}))
+def kind(path: Path) -> str:
+    value = _kind_file(path).get("kind")
+    return value if value in KINDS else "grasp"
+
+
+def relative_pan(path: Path) -> bool:
+    """Whether the dataset records shoulder_pan relative to where each take started (RELATIVE_PAN)."""
+    return _kind_file(path).get("shoulder_pan") == RELATIVE_PAN["shoulder_pan"]
+
+
+def _write_kind(path: Path, value: str, relative: bool) -> None:
+    if value != "grasp" or relative:
+        (path / KIND_FILE).write_text(json.dumps({"kind": value, **(RELATIVE_PAN if relative else {})}))
 
 
 def _same_kind(a: Path, b: Path, a_name: str, b_name: str) -> None:
     if kind(a) != kind(b):
         raise ValueError(f"{b_name} holds {kind(b)} demonstrations and {a_name} {kind(a)} demonstrations: "
                          "a policy learns one of them, so they are never mixed")
+    if relative_pan(a) != relative_pan(b):
+        rel, ab = (a_name, b_name) if relative_pan(a) else (b_name, a_name)
+        raise ValueError(f"{rel} records the base pan relative to each take's start and {ab} the absolute pan: "
+                         "a policy learns one of them, so they are never mixed")
+
+
+def trained_relative(folder) -> bool | None:
+    """Whether the policy in folder (a pretrained_model) learnt from a dataset that records the pan relative to each
+    take's start: its train_config.json names the dataset. None when that dataset is not on this machine."""
+    try:
+        dataset = json.loads((Path(folder) / "train_config.json").read_text())["dataset"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    for name in (Path(str(dataset.get("root") or "")).name, str(dataset.get("repo_id") or "").split("/")[-1]):
+        if name and (root() / name / "meta" / "info.json").exists():
+            return relative_pan(root() / name)
+    return None
 
 
 # Marks on episodes, kept in dart.json and carried along when episodes are deleted, moved or copied:
@@ -431,7 +463,7 @@ def export_clean(name: str) -> dict:
     out = staging / "new"
     try:
         total = _build(out, [(path, info, kept)])
-        _write_kind(out, kind(path))
+        _write_kind(out, kind(path), relative_pan(path))
         (out / "SOURCE.json").write_text(json.dumps(
             {"source": name, "episodes": [i for i, _, _ in kept],
              "trims": {str(i): edits[i]["trim"] for i, _, _ in kept if edits.get(i, {}).get("trim")}}, indent=1))
@@ -520,7 +552,7 @@ def _write_collection(name: str, datasets: list[str]) -> dict:
     out = staging / "new"
     try:
         total = _build(out, parts)
-        _write_kind(out, kind(parts[0][0]))
+        _write_kind(out, kind(parts[0][0]), relative_pan(parts[0][0]))
         (out / COLLECTION_FILE).write_text(json.dumps(
             {"datasets": datasets, "built": built,
              "episodes": [[d, i, a, b] for d, (_, _, episodes) in zip(datasets, parts) for i, a, b in episodes]},
@@ -788,7 +820,7 @@ def describe(name: str) -> dict:
             "version": (path / "meta" / "info.json").stat().st_mtime_ns,
             "train_command": train_command(name),
             # where the trained policy goes: lerobot-train writes outputs/act_<name>/checkpoints/<step>/pretrained_model
-            "kind": kind(path), "use_as": KINDS[kind(path)]["model"],
+            "kind": kind(path), "use_as": KINDS[kind(path)]["model"], "relative_pan": relative_pan(path),
             "collection": collection_status(name),  # None unless this is a collection
             "in_collections": sorted(c for c, m in _collections().items() if name in m["datasets"])}
     problem = _problem(path, info)
@@ -1090,7 +1122,7 @@ def move_episodes(name: str, indices: list[int], target: str, new: bool) -> dict
                            output_dir=result)
             notes.insert(0, (target_path, {i: i for i in range(before)}))
         _carry_notes(result, notes)
-        _write_kind(result, kind(path))
+        _write_kind(result, kind(path), relative_pan(path))
         if kept:
             _carry_notes(staging / "kept", [(path, {old: new_index for new_index, old in enumerate(kept)})])
         _swap_in(staging, [(result, target_path), (staging / "kept" if kept else None, path)])
@@ -1156,6 +1188,9 @@ def settings(raw: dict, cfg) -> dict:
     if what == "grasp" and level_start:
         raise ValueError("level start is for pours: a grasp starts with the gripper empty")
     return {"dataset": name, "new": new, "task": task[:200], "kind": what,
+            # shoulder_pan recorded relative to where each take starts: every new dataset; an older one goes on
+            # recording the absolute pan, as it holds (RELATIVE_PAN)
+            "relative_pan": True if new else relative_pan(path),
             # Grasp: keep wrist_roll where it is, as the robot's own grasp does (Arm.lock_roll); the leader's roll
             # is ignored and the recorded action carries the locked value.
             "lock_roll": lock_roll,
@@ -1225,6 +1260,7 @@ class Session:
         self.phase_started = self.started = 0.0
         self.saved = 0
         self.policy_runs = self.fine = self.takeovers = 0   # correction sessions: how the policy did
+        self.pan_zero: float | None = None   # the take's starting pan, recorded as 0 (relative_pan datasets)
         self.created = False
         self.last: dict | None = None  # what the previous session achieved, for the Lab's summary
 
@@ -1254,7 +1290,7 @@ class Session:
                     dataset = LeRobotDataset.create(repo_id(s["dataset"]), self.cfg.grasp.fps,
                                                     features=features(self.cfg), root=path, robot_type=ROBOT_TYPE,
                                                     use_videos=True, image_writer_threads=4, **WRITE_OPTIONS)
-                    _write_kind(path, s.get("kind", "grasp"))
+                    _write_kind(path, s.get("kind", "grasp"), s.get("relative_pan", True))
                 except Exception:
                     shutil.rmtree(path, ignore_errors=True)
                     raise
@@ -1278,12 +1314,16 @@ class Session:
             return self.leader.bus.sync_read("Present_Position", num_retry=3)
 
     def add(self, joints: dict[str, float], action: dict[str, float], frame: np.ndarray) -> None:
+        """One frame of the take. With pan_zero set (relative_pan datasets) shoulder_pan, in the state and the
+        action, is recorded relative to it, the take's starting pan (the policy then sees its own start as 0:
+        GraspPolicy)."""
+        zero = {"shoulder_pan": self.pan_zero or 0.0}
         with self.lock:
             if self.dataset is None:
                 return
             self.dataset.add_frame({
-                "observation.state": np.array([joints[j] for j in JOINTS], dtype=np.float32),
-                "action": np.array([action[j] for j in JOINTS], dtype=np.float32),
+                "observation.state": np.array([joints[j] - zero.get(j, 0.0) for j in JOINTS], dtype=np.float32),
+                "action": np.array([action[j] - zero.get(j, 0.0) for j in JOINTS], dtype=np.float32),
                 "observation.images.wrist": wrist_image(frame, self.cfg.grasp.image_width, self.cfg.grasp.image_height),
                 "task": self.settings["task"],
             })

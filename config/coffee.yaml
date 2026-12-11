@@ -8,3 +8,11 @@ grasp:
 
 pour:
   mode: scripted
+
+# Cups come from the ready-made COCO YOLO11s (`python -m yogurt.train.detector pretrained`, renamed), its own "cup"
+# class only, on the CPU: no Hailo, no yogurt detector, nothing trained on our pictures yet.
+models:
+  yogurt_detector: models/yolo11s_coco.onnx
+
+check:
+  labels: [cup]
