@@ -628,6 +628,102 @@ def upload(name: str, repo: str, private: bool) -> dict:
     return {"repo": repo, "url": f"https://huggingface.co/datasets/{repo}"}
 
 
+def upload_images(dataset: str, repo: str, private: bool) -> dict:
+    """Push one wrist image set (grasp_verify, handoff_grab or yogurt_detection) to the Hub as an image folder
+    the dataset viewer understands: the pictures as they are on disk, a metadata.jsonl with a row per picture
+    (the label and burst; for the detector its boxes, COCO-style pixels), the detector's YOLO labels/ and a
+    card. The repository ends up holding exactly this set: pictures deleted here are deleted there too."""
+    import huggingface_hub as hub
+    from PIL import Image
+
+    if dataset not in collect.IMAGE_SETS:
+        raise ValueError(f"unknown image set {dataset}")
+    if not isinstance(repo, str) or not HUB_REPO.fullmatch(repo):
+        raise ValueError("the Hub repository is <user or organisation>/<name>, e.g. alice/yogurt-cups")
+    if not isinstance(private, bool):
+        raise ValueError("private must be true or false")
+    if not hub_status()["logged_in"]:
+        raise RuntimeError("log in to Hugging Face first")
+    root, detector = collect.DATA / dataset, dataset == "yogurt_detection"
+    rows, files, counts = [], {}, {}
+    for label in collect.IMAGE_SETS[dataset]:
+        folder = root / label
+        bursts = sorted(b for b in folder.iterdir() if b.is_dir() and collect.NAME.fullmatch(b.name)) \
+            if folder.is_dir() else []
+        for burst in bursts:
+            for image in sorted(burst.glob("*.jpg")):
+                name = image.relative_to(root).as_posix()
+                files[name] = image
+                row = {"file_name": name, "burst": burst.name}
+                if detector:
+                    boxes = collect._box(image)
+                    with Image.open(image) as im:
+                        w, h = im.size
+                    found = boxes if isinstance(boxes, list) else []
+                    row["labelled"] = boxes is not None
+                    row["objects"] = {"bbox": [[round(x1 * w, 1), round(y1 * h, 1), round((x2 - x1) * w, 1),
+                                                round((y2 - y1) * h, 1)] for x1, y1, x2, y2 in found],
+                                      "category": [0] * len(found)}
+                    if boxes is not None:
+                        label_file = collect._label_file(image)
+                        files[label_file.relative_to(root).as_posix()] = label_file
+                    counts["labelled"] = counts.get("labelled", 0) + (boxes is not None)
+                    counts["cups"] = counts.get("cups", 0) + len(found)
+                else:
+                    row["label"] = label
+                counts[label] = counts.get(label, 0) + 1
+                rows.append(row)
+    if not rows:
+        raise RuntimeError(f"{dataset} has no pictures yet")
+    metadata = "".join(json.dumps(r) + "\n" for r in rows).encode()
+    card = _image_card(dataset, repo, counts, len({r["burst"] for r in rows})).encode()
+
+    api = hub.HfApi()
+    api.create_repo(repo, repo_type="dataset", private=private, exist_ok=True)
+    keep = set(files) | {"metadata.jsonl", "README.md", ".gitattributes"}
+    stale = [f for f in api.list_repo_files(repo, repo_type="dataset") if f not in keep]
+    ops = [hub.CommitOperationAdd(path_in_repo=n, path_or_fileobj=str(p)) for n, p in files.items()]
+    ops += [hub.CommitOperationAdd(path_in_repo="metadata.jsonl", path_or_fileobj=metadata),
+            hub.CommitOperationAdd(path_in_repo="README.md", path_or_fileobj=card)]
+    ops += [hub.CommitOperationDelete(path_in_repo=f) for f in stale]
+    api.create_commit(repo, ops, repo_type="dataset", commit_message=f"Yo-gurt Lab: {dataset}, {len(rows)} pictures")
+    log.info("uploaded %s (%d pictures, %d stale files removed) to https://huggingface.co/datasets/%s",
+             dataset, len(rows), len(stale), repo)
+    return {"repo": repo, "url": f"https://huggingface.co/datasets/{repo}", "pictures": len(rows),
+            "removed": len(stale)}
+
+
+def _image_card(dataset: str, repo: str, counts: dict, bursts: int) -> str:
+    if dataset == "yogurt_detection":
+        what = (f"{counts.get('images', 0)} wrist-camera pictures of cups, {counts.get('labelled', 0)} of them "
+                f"labelled ({counts.get('cups', 0)} cup boxes in all), in {bursts} bursts. One class: `cup`.")
+        columns = ("- `objects`: `bbox` as [x, y, width, height] in pixels (COCO style) and `category` (0 = cup)\n"
+                   "- `labelled`: false for pictures nobody has boxed yet. Leave those out when training: they "
+                   "have no boxes, which would teach \"no cup here\"\n"
+                   "- `labels/` holds the same boxes in YOLO format, mirroring `images/`")
+        task = "object-detection"
+    else:
+        what = ", ".join(f"{n} {label}" for label, n in counts.items()) + f" wrist-camera pictures in {bursts} bursts."
+        columns = "- `label`: the class (also the top folder of each picture)"
+        task = "image-classification"
+    return f"""---
+tags: [yo-gurt, so101, robotics]
+task_categories: [{task}]
+---
+# {repo.split("/")[1]}
+
+`{dataset}` from the Yo-gurt Lab: {what}
+
+Columns of `metadata.jsonl`, besides `file_name`:
+- `burst`: the Start/Stop recording the picture came from. Pictures in one burst are nearly the same,
+  so hold out whole bursts (not single pictures) to test a model.
+{columns}
+
+To train with the Yo-gurt repository, download this into `data/{dataset}/` and run
+`{collect.TRAIN[dataset]}`.
+"""
+
+
 def _sizes_mb(path: Path) -> tuple[float, float]:
     """(all its files, the part shared with other datasets by hard links), in MB."""
     total = shared = 0

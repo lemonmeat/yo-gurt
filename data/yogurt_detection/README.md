@@ -39,6 +39,8 @@ Each unlabelled picture appears in turn. Drag a tight box around **each** cup (t
 draw), then press **Save boxes** (Enter); or **No cup in this picture** (N). Click a box to select it and
 press **Remove box** (X) to delete it; X with nothing selected removes the last one. If a detector is
 already loaded, its guesses are drawn dashed: remove the wrong ones, add any cup it missed, then save.
+Untick **show the detector's guesses** to start every picture empty (when the loaded model finds the
+wrong thing, such as the old yellow-cube detector).
 Click any picture in a burst to check or correct its boxes later (**Forget the label** removes them).
 Boxes are stored in `labels/` in YOLO format, one line per cup, mirroring `images/`; deleting a picture
 in the Lab deletes its boxes too. Labels drawn before (one box per picture) still read as they were.

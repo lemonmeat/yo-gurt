@@ -486,6 +486,8 @@
       <div class="modelline" id="i-model"></div>
       <code class="cmd mono" id="i-cmd"></code>
       <div class="hint" id="i-train-hint"></div>
+      <div class="ctitle mt">Share</div>
+      <button class="btn sm" id="i-upload" title="Push this whole image set (every label and burst) to the Hugging Face Hub">Upload to Hugging Face</button>
     </div>
   </div>
   <div class="layout">
@@ -559,6 +561,7 @@
       <button class="btn ghost" id="iv-clear">Forget the label</button>
       <span class="dim" id="iv-status" style="font-size:13px"></span>
       <div class="grow"></div>
+      <label class="dim" style="font-size:12px" title="Off: start every picture empty instead of with the loaded detector's dashed boxes"><input type="checkbox" id="iv-guess" style="accent-color:var(--orange)"> show the detector's guesses</label>
       <label class="dim" style="font-size:12px"><input type="checkbox" id="iv-auto" style="accent-color:var(--orange)"> after saving, jump to the next unlabelled picture</label>
     </div>
   </div>
@@ -1659,41 +1662,59 @@ $("mv-go").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- upload to the Hugging Face Hub
-let HUB = null;
+let HUB = null, HUB_FOR = null;  // what the dialog uploads: {name, repoName, describe(), send(repo, private)}
 const HUB_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 function renderHub() {
   const busy = !!$("dlg-hub").dataset.busy;
   $("hf-login").hidden = !HUB || HUB.logged_in;
   $("hf-form").hidden = !HUB || !HUB.logged_in;
   $("hf-text").innerHTML = !HUB ? '<span class="spin"></span> Checking the Hugging Face login…'
-    : HUB.logged_in ? `Logged in as <b style="color:#fff">${esc(HUB.user)}</b>. This pushes <span class="mono" style="color:#fff">${esc(D.name)}</span> (${D.total_episodes} episodes, ${D.size_mb} MB) as a LeRobot dataset.`
-      + (D.cleaning.edited && !D.cleaning.is_copy ? ` <span style="color:var(--orange4)">Trims and disabled takes are not applied to this one: upload its cleaned copy for that.</span>` : "")
-      + (D.collection ? ` It is brought up to date with its datasets first. On the Hub it is an ordinary dataset: its videos upload in full, so it trains anywhere without them.` : "")
+    : HUB.logged_in ? `Logged in as <b style="color:#fff">${esc(HUB.user)}</b>. ` + HUB_FOR.describe()
     : (HUB.problem ? esc(HUB.problem) + ". " : "") + "Log in once with an access token.";
   $("hf-go").disabled = busy || !HUB || !HUB.logged_in || !HUB_RE.test($("hf-repo").value.trim());
 }
-$("t-upload").onclick = async () => {
-  if (!D) return;
-  HUB = null; $("hf-error").textContent = ""; $("hf-token").value = "";
+async function openHub(target) {
+  HUB_FOR = target; HUB = null; $("hf-error").textContent = ""; $("hf-token").value = "";
   openDialog("dlg-hub"); renderHub();
   try { HUB = await get("/api/lab/hub"); } catch (e) { HUB = {logged_in:false}; $("hf-error").textContent = e.message; }
-  if (HUB.logged_in) $("hf-repo").value = `${HUB.user}/${D.name.replace(/_/g, "-")}`;
+  if (HUB.logged_in) $("hf-repo").value = `${HUB.user}/${target.repoName}`;
   renderHub();
+}
+$("t-upload").onclick = () => {
+  if (!D) return;
+  const ds = D;
+  openHub({name:ds.name, repoName:ds.name.replace(/_/g, "-"),
+    describe: () => `This pushes <span class="mono" style="color:#fff">${esc(ds.name)}</span> (${ds.total_episodes} episodes, ${ds.size_mb} MB) as a LeRobot dataset.`
+      + (ds.cleaning.edited && !ds.cleaning.is_copy ? ` <span style="color:var(--orange4)">Trims and disabled takes are not applied to this one: upload its cleaned copy for that.</span>` : "")
+      + (ds.collection ? ` It is brought up to date with its datasets first. On the Hub it is an ordinary dataset: its videos upload in full, so it trains anywhere without them.` : ""),
+    send: (repo, priv) => post(`/api/lab/datasets/${enc(ds.name)}/upload`, {repo, private:priv})});
+};
+$("i-upload").onclick = () => {
+  if (!IM || !iset) return;
+  const ds = dsOf(iset), parts = IM.image_sets[ds].map(lb => [lb, IM.sets[`${ds}/${lb}`]]);
+  const total = parts.reduce((n, [, v]) => n + v.images, 0), det = IM.sets[`${ds}/images`];
+  openHub({name:ds, repoName:ds.replace(/_/g, "-"),
+    describe: () => `This pushes every picture of <span class="mono" style="color:#fff">${esc(ds)}</span> (`
+      + parts.map(([lb, v]) => `${v.images} ${esc(LABEL_NAMES[lb] || lb)}`).join(", ") + `, in every burst`
+      + (det ? `; ${det.labelled} labelled, with their boxes` : "") + `) as an image folder the Hub's viewer shows, with a`
+      + ` metadata.jsonl giving each picture's ${det ? "boxes" : "label"} and burst. Pictures deleted here are deleted there too.`
+      + (total ? "" : ` <span style="color:var(--orange4)">There are no pictures yet.</span>`),
+    send: (repo, priv) => post("/api/lab/images/upload", {dataset:ds, repo, private:priv})});
 };
 $("hf-repo").oninput = renderHub;
 $("hf-login-go").onclick = async () => {
   $("hf-error").textContent = ""; $("hf-login-go").disabled = true;
   try { HUB = await post("/api/lab/hub/login", {token:$("hf-token").value}); $("hf-token").value = "";
-        $("hf-repo").value = `${HUB.user}/${D.name.replace(/_/g, "-")}`; }
+        $("hf-repo").value = `${HUB.user}/${HUB_FOR.repoName}`; }
   catch (e) { $("hf-error").textContent = e.message; }
   finally { $("hf-login-go").disabled = false; renderHub(); }
 };
 $("hf-go").onclick = async () => {
-  const d = $("dlg-hub"), name = D.name, repo = $("hf-repo").value.trim();
+  const d = $("dlg-hub"), target = HUB_FOR, repo = $("hf-repo").value.trim();
   d.dataset.busy = "1"; $("hf-go").textContent = "Uploading…"; $("hf-error").textContent = ""; renderHub();
   try {
-    const r = await post(`/api/lab/datasets/${enc(name)}/upload`, {repo, private:$("hf-private").checked});
-    toast(`Uploaded ${name}`, r.url);
+    const r = await target.send(repo, $("hf-private").checked);
+    toast(`Uploaded ${target.name}`, r.url);
     $("hf-text").innerHTML = `Uploaded to <a href="${esc(r.url)}" target="_blank" rel="noopener" style="color:var(--orange4)">${esc(r.url)}</a>.`;
     $("hf-form").hidden = true;
   } catch (e) { $("hf-error").textContent = e.message; }
@@ -1847,6 +1868,7 @@ function renderImagesLive() {
   btn.querySelector("use").setAttribute("href", cap.running ? "#i-stop" : "#i-disc");
   btn.disabled = !cap.running && !cameraOk;
   $("i-rate").disabled = cap.running;
+  $("i-upload").disabled = cap.running && cap.dataset === dsOf(iset);  // a burst is still being written into it
   $("i-capstat").innerHTML = cap.running
     ? `<span class="badt">●</span> Saving into <b>${esc(SET_NAMES[`${cap.dataset}/${cap.label}`])}</b>: ${cap.saved} picture${cap.saved === 1 ? "" : "s"} so far.`
     : cameraOk ? `Pictures go into <b>${esc(SET_NAMES[iset])}</b>, in a new burst each time you start.`
@@ -1982,6 +2004,12 @@ async function afterImageChange(left) {
 // picture viewer, and the box editor for the detector: one box around EVERY cup in the picture (a cup left without
 // a box is taught to the detector as "not a cup"). Drag to add a box, click one to select it, X removes it.
 let ivIndex = 0, ivBoxes = [], ivKind = null, ivSel = -1, ivDrag = null, ivDraft = null, ivToken = 0;
+const GUESS_KEY = "yogurt.lab.guesses", guesses = () => localStorage.getItem(GUESS_KEY) !== "0";
+$("iv-guess").checked = guesses();
+$("iv-guess").onchange = () => {
+  localStorage.setItem(GUESS_KEY, $("iv-guess").checked ? "1" : "0");
+  if (ivKind === "suggested" || ivKind === null) showViewerImage();  // drop or fetch the guesses; drawn boxes stay
+};
 function openViewer(i) { ivIndex = i; if ($("dlg-image").hidden) openDialog("dlg-image"); showViewerImage(); }
 const savedBoxes = im => Array.isArray(im?.box) ? im.box.map(b => [...b]) : [];
 const savedKind = im => Array.isArray(im?.box) ? "saved" : im?.box === "none" ? "none" : null;
@@ -1997,7 +2025,7 @@ async function showViewerImage() {
   $("iv-stage").classList.toggle("draw", det);
   ivBoxes = savedBoxes(im); ivKind = savedKind(im); ivSel = -1; ivDraft = null;
   drawIvBoxes();
-  if (det && im.box == null && IM.detector) {  // let the loaded detector suggest a box for each cup it sees
+  if (det && im.box == null && IM.detector && guesses()) {  // let the loaded detector suggest a box for each cup it sees
     try { const r = await get(`/api/lab/images/propose/${enc(burst)}/${enc(im.name)}`);
       if (token === ivToken && ivKind === null && r.boxes.length) { ivBoxes = r.boxes; ivKind = "suggested"; drawIvBoxes(); } } catch {}
   }

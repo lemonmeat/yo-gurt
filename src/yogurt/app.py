@@ -426,6 +426,22 @@ def make_app(cfg, brain: Brain) -> web.Application:
         brain.say(f"Lab: burst {b['burst']} relabelled {b['dataset']}/{b['label']} -> {b['to']}")
         return web.json_response({"burst": name})
 
+    uploading = asyncio.Lock()
+
+    @routes.post("/api/lab/images/upload")
+    async def lab_images_upload(request):
+        """Push a whole image set (every label and burst of it) to the Hugging Face Hub."""
+        b = await request.json()
+        c = capture_status()
+        if c["running"] and c["dataset"] == b.get("dataset"):
+            raise RuntimeError("pictures are still being saved into this set: press Stop first")
+        if uploading.locked():
+            raise RuntimeError("an image set is still uploading")
+        async with uploading:
+            result = await asyncio.to_thread(lab.upload_images, b.get("dataset"), b.get("repo"), b.get("private", True))
+        brain.say(f"Lab: uploaded {b['dataset']} ({result['pictures']} pictures) to {result['url']}")
+        return web.json_response(result)
+
     @routes.post("/api/lab/images/box")
     async def lab_box(request):
         b = await request.json()
