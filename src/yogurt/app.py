@@ -12,6 +12,7 @@ import json
 import logging
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -211,6 +212,21 @@ def make_app(cfg, brain: Brain) -> web.Application:
         if brain.arm.connected:
             brain.go("SAFE_STOP", "reconnected - the arm is holding where it is")
         return web.json_response({"ok": brain.arm.connected, "error": brain.arm.fault})
+
+    @routes.post("/api/restart")
+    async def restart(request):
+        """Restart the whole app (restart_app.sh, which itself refuses unless the arm is at rest), with the same
+        --config files it was started with."""
+        if brain.state not in ("IDLE", "SAFE_STOP", "KILLED"):
+            return web.json_response({"error": f"not restarting while {brain.state} - Safe Stop first"}, status=409)
+        argv = sys.argv[1:]
+        files = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--config"]
+        script = config.ROOT / "restart_app.sh"
+        # its own session, so it outlives this process when it stops us
+        subprocess.Popen(["bash", str(script), *files[-1:]], cwd=config.ROOT, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=open(config.ROOT / "runs" / "restart.log", "ab"),
+                         stderr=subprocess.STDOUT)
+        return web.json_response({"ok": True})
 
     @routes.get("/api/grasp/policies")
     async def grasp_policies(request):

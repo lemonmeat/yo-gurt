@@ -250,6 +250,7 @@
       <span class="note" id="detector-note"></span></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i"><use href="#i-redo"/></svg>Reconnect hardware</button>
       <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button>
+      <button class="btn" id="restart" title="Stop and start the whole app again (only at rest)"><svg class="i"><use href="#i-redo"/></svg>Restart app</button>
       <button class="btn" data-signal="calibrate_lens" data-in="IDLE" title="Idle only, with a cup in front of the wrist camera: centres it, then turns 5° at a time until it leaves the picture on each side, and measures where the wide lens puts things (about 30 s; once per camera)">Calibrate lens</button></div>
   </section>
 
@@ -323,6 +324,9 @@ $("send-layout").onclick = () => { const v = $("layout").value.trim(); if (v) po
 $("layout").addEventListener("keydown", e => { if (e.key === "Enter") $("send-layout").click(); });
 $("forget-layout").onclick = () => post("/api/layout/forget").catch(() => {});
 $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toast(j.error); }).catch(() => {});
+$("restart").onclick = () => { if (!confirm("Restart the app?")) return;
+  post("/api/restart").then(() => { toast("Restarting - the page reloads when the app is back");
+    setTimeout(() => { const t = setInterval(() => fetch(location.origin + "/api/status").then(r => { if (r.ok) { clearInterval(t); location.reload(); } }).catch(() => {}), 3000); }, 8000); }).catch(() => {}); };
 $("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies(); loadDetectors(); }).catch(() => {});
 
 // ---- grasp model picker ----
