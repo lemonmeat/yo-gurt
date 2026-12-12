@@ -86,7 +86,8 @@ cups:
   survey_match_deg: 12    # ... a cup seen this near one already found is that one again (never two boxes of one picture)
   survey_min_sightings: 2 # ... and a cup needs this many pictures (at 30° steps each is in view of 2-4)
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
-  held_pct: [5, 45]       # Verify: the gripper stopped this far open = a cup between the jaws
+  held_pct: [48, 80]      # Verify: the gripper stopped this far open = a cup between the jaws. The jaws are sent to
+                          # script.squeeze_pct (45) to hold a cup, so empty they stop there: held is wider than that
 
 # Pouring (Carry, Pour, Put back). Heights and reaches are the point between the jaw tips (kinematics.py).
 pour:
@@ -138,7 +139,7 @@ grasp:
   task: Grab the cup in the middle of the picture.   # task string stored with grasp demonstrations
   fps: 30
   duration_s: 25          # how long the ACT policy runs before Verify (each re-plan pauses ~3-4 s on the Pi CPU)
-  closed_below: 35        # gripper % under which the hand counts as closed around the cup
+  closed_below: 50        # gripper % under which the hand counts as closed around the cup (squeeze_pct is 45)
   # ACT steps run from each predicted chunk before it looks again (each <= its chunk_size). A list
   # shrinks with each re-plan: long moves while the cup is far, shorter ones (more looks) near it;
   # the last value repeats. A single number keeps one step count throughout.
@@ -194,7 +195,7 @@ grasp:
     min_height_m: 0.035     # never take the jaw tips lower than this (the table is about 2 cm below)
     final_push_m: 0.025     # once lined up, push the open jaws this much further along the gripper, then close
     open_pct: 90            # gripper opening on the way in: wide, so the jaws clear a cube turned at an angle
-    squeeze_pct: 0          # gripper command that holds the cube
+    squeeze_pct: 45         # gripper command that holds a cup (shut would crush it; the jaws stop there at most)
     squeeze_s: 0.6          # wait for the jaws to close before lifting
     lift_m: 0.06
     lift_short_ok_deg: 6    # a lift whose joints end this near their targets is done: stretched out, the arm sags
