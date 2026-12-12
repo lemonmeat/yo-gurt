@@ -1658,48 +1658,21 @@ class Brain:
 
     async def _cup_grasp(self) -> str:
         """Grasp with grasp.mode: scripted-cup (grasp.cup). From the pose Check left the arm in (the cup centred on the
-        wrist camera's line): go to the start position, turn the base until the cup stands at grasp.cup.cup_x in the
-        picture, then move the jaw tips straight in at the start's height and gripper angle until the bottom-right of
-        the picture is white, then close and lift. Hands back to Check if the cup is not found or not reached."""
+        wrist camera's line): go to the "grasp" pose (Teach / test) with the base turned grasp.cup.pan_offset_deg from
+        there, then move the jaw tips straight in at that pose's height and gripper angle until the bottom-right of
+        the picture is white, then close and lift. Hands back to Check if the cup was not reached."""
         c = self.cfg.grasp.cup
         self.view.pop("target", None)   # the cube approach's overlays are not this one's
         self.view.pop("jaws_y", None)
-        start = {j: float(v) for j, v in c.start.items()}
-        self.detail = "Scripted cup grasp: going to the start position, jaws open."
+        start = self.pose("grasp", pan=self.arm.pos["shoulder_pan"] + c.pan_offset_deg)
+        start.pop("wrist_roll")   # whatever it is now (survey's, kept by Check)
+        self.detail = "Scripted cup grasp: going to the grasp pose, jaws open."
         await self.arm.goto(start)
-        if self.detector is not None and not await self._cup_pan(c):
-            return await self._cup_retreat("could not line the cup up at the start position")
+        self.say(f"at the grasp pose, the base {c.pan_offset_deg:+.0f}° from where the cup was centred")
         outcome = await self._cup_advance(c, start)
         if outcome == "back":
             return await self._cup_retreat("the cup was not reached going straight in")
         return await self._close_and_lift(by_operator=True, push_m=c.final_push_m)
-
-    async def _cup_pan(self, c) -> bool:
-        """Turn the base until the cup (of those in view, the one nearest where it should be) stands at cup_x across
-        the wrist picture. False if it cannot be seen or will not settle there."""
-        sign, lens, turns, misses = self.cfg.check.pan_sign, self.wrist_lens, 0, 0
-        while True:
-            await asyncio.sleep(0.2)   # let the picture settle after the last move
-            found = await self._detect()
-            if not found:
-                misses += 1
-                if misses >= 5:
-                    return False
-                continue
-            misses, width = 0, self.view["width"]
-            cup = min(found, key=lambda d: abs(d.centre[0] / width - c.cup_x))
-            off = cup.centre[0] / width - c.cup_x   # + = the cup is right of where it should be
-            if abs(off) <= c.pan_tolerance:
-                self.say(f"cup lined up for the jaws at pan {self.arm.pos['shoulder_pan']:+.1f}°")
-                return True
-            if turns >= c.pan_turns:
-                return False
-            turn = sign * (lens.bearing(cup.centre[0], width) - lens.bearing(c.cup_x * width, width))
-            turn = min(max(turn, -c.max_turn_deg), c.max_turn_deg)
-            self.detail = (f"Cup is {abs(off) * 100:.0f}% of the picture to the {'right' if off > 0 else 'left'} of "
-                           f"where the jaws want it: turning {turn:+.1f}°.")
-            await self.arm.goto({"shoulder_pan": self.arm.pos["shoulder_pan"] + turn})
-            turns += 1
 
     async def _cup_advance(self, c, start: dict[str, float]) -> str:
         """Move the jaw tips straight in from `start`: reach grows at c.speed_mps while height and gripper angle stay

@@ -203,18 +203,17 @@ grasp:
     settle_s: 0.3           # pause before each look, so the picture is sharp
     max_steps: 30           # then give up and look for the cube again (Check)
   # Scripted cup grasp (mode: scripted-cup, Brain._cup_grasp): no model, no stepping towards a detector box. Go to
-  # `start`, turn the base until the cup stands at cup_x in the wrist picture (the gripper opens to the right, so the
-  # base points a little left of the cup's centre), then move the jaw tips straight towards the cup at the same
-  # height and the same gripper angle (shoulder_lift, elbow_flex and wrist_flex all change together,
+  # the "grasp" pose (Teach / test in the UI; until taught, `start` below) with the base turned pan_offset_deg from
+  # where Check centred the cup (the gripper opens to the right, so the base points a little left of the cup's
+  # centre; no looking again, a moving cup only gets mislabelled), then move the jaw tips straight towards the cup at
+  # the same height and the same gripper angle (shoulder_lift, elbow_flex and wrist_flex all change together,
   # kinematics.solve) until the bottom-right of the picture is mostly white (the cup is too close to be detected),
   # then close and lift (_close_and_lift).
   cup:
     start: {shoulder_lift: -5.4, elbow_flex: 86.4, wrist_flex: -72.7, gripper: 70}   # 27 cm out, 7 cm up, 8° down
-    cup_x: 0.44             # the cup's centre across the wrist picture (fraction from the left) in the start
-                            # position, measured on a picture of a cup the jaws were right for
-    pan_tolerance: 0.03     # the base is turned until the cup is this near cup_x (fraction of the picture width)
-    pan_turns: 4            # at most this many turns to get there, then give up (Check again)
-    max_turn_deg: 15        # most one turn moves the base
+    pan_offset_deg: -5      # base turned this far from where Check centred the cup (negative: the cup moves right
+                            # in the picture). Only the grasp pose's shoulder_lift, elbow_flex, wrist_flex and
+                            # gripper are used: not its pan, not its roll
     speed_mps: 0.03         # how fast the jaw tips move in (m/s)
     speed_dps: 60           # most any joint is sent at while moving in
     max_travel_m: 0.20      # farthest in from the start position: no white by then, the cup is not there (Check)

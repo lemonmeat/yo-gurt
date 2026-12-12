@@ -55,7 +55,15 @@ def load(machine: str, extra: list[str] | tuple[str, ...] = ()) -> Cfg:
             raise SystemExit(f"No config file {file}")
         _merge(cfg, yaml.safe_load(file.read_text()) or {})
     cfg["machine"] = machine
-    cfg["poses"] = yaml.safe_load(POSES_FILE.read_text())
+    cfg["poses"] = poses = yaml.safe_load(POSES_FILE.read_text())
+    start = ((cfg.get("grasp") or {}).get("cup") or {}).get("start")
+    if "grasp" not in poses and start and "survey" in poses:
+        # Not taught yet (Teach / test in the UI): the scripted cup grasp's start position, grasp.cup.start. Its pan
+        # and roll are never used: the base turns from where Check centred the cup, the roll stays what it is.
+        poses["grasp"] = {"shoulder_pan": poses["survey"]["shoulder_pan"], **start,
+                          "wrist_roll": poses["survey"]["wrist_roll"]}
+        poses["grasp"] = {j: poses["grasp"][j] for j in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex",
+                                                         "wrist_roll", "gripper")}
     return _wrap(cfg)
 
 
