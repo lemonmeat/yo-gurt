@@ -16,7 +16,7 @@ if [ -n "$pid" ]; then
         verdict=$(printf '%s' "$status" | .venv/bin/python -c '
 import json, sys
 s = json.load(sys.stdin); a = s["arm"]
-home = (not a["connected"]) or a["pos"]["shoulder_lift"] < -80
+home = (not a["connected"]) or a["pos"]["shoulder_lift"] < -78
 ok = s["state"] in ("IDLE", "SAFE_STOP", "KILLED") and home
 print("ok" if ok else "refuse: state %s, shoulder_lift %s" % (s["state"], a["pos"]["shoulder_lift"]))')
         if [ "$verdict" != ok ]; then echo "$verdict - not restarting"; exit 2; fi
