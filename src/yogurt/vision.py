@@ -468,7 +468,9 @@ class YogurtDetector:
         names = model.meta["names"]  # a list, or Ultralytics' {index: name}
         self.names = {int(k): v for k, v in (names.items() if isinstance(names, dict) else enumerate(names))}
 
-    def detect(self, frame: np.ndarray, min_score: float) -> list[Detection]:
+    def detect(self, frame: np.ndarray, min_score: float, labels: list[str] | None = None) -> list[Detection]:
+        """The detections of at least min_score; of `labels` if given, else of the labels this detector keeps."""
+        wanted = self.labels if labels is None else set(labels)
         height, width = frame.shape[:2]
         mw, mh = self.model.width, self.model.height
         scale = min(mw / width, mh / height)
@@ -486,7 +488,7 @@ class YogurtDetector:
         detections = []
         for x1, y1, x2, y2, score, cls in rows:
             label = self.names.get(int(cls), str(int(cls)))
-            if score >= min_score and label in self.labels:
+            if score >= min_score and label in wanted:
                 box = (max(0, int((x1 - dx) / scale)), max(0, int((y1 - dy) / scale)),
                        min(width, int((x2 - dx) / scale)), min(height, int((y2 - dy) / scale)))
                 detections.append(Detection(box, float(score), label))

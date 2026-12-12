@@ -204,118 +204,6 @@ def test_check_sweeps_from_where_it_starts_and_looks_at_each_frame_once(monkeypa
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("trigger", ["size", "time"])
-def test_hybrid_grasp_runs_the_policy_then_hands_over_to_the_scripted_grasp(monkeypatch, trigger):
-    """grasp.mode: hybrid. The ACT policy drives first, from the survey pose, while the detector follows the cube;
-    once the cube has grown handoff_at of the way to its grasp size (or the policy's time is up, the cube not having
-    grown), the scripted grasp takes over from there, lines the cube up, closes and lifts; the policy stops."""
-    async def scenario():
-        brain = make_brain(monkeypatch)
-        brain.wrist = TickingCamera()
-        brain.cfg.grasp.update(mode="hybrid")
-        brain.cfg.grasp.hybrid.update(handoff_at=0.5, duration_s=0.6 if trigger == "time" else 10)
-        brain.cfg.grasp.script.update(settle_s=0.0, speed_dps=300)   # the simulated arm: no need to wait
-        looks, acts, phases = [], [], []
-
-        class Detector:  # once grasping, the cup looks bigger every time (the gripper closes in) ...
-            def detect(self, frame, min_score):
-                growing = brain.state == "GRASP" and (trigger == "size" or not brain._act_driving)
-                if growing:
-                    looks.append("act" if brain._act_driving else "script")
-                # 0.10, 0.1125, ... of 360 px; faster once the script drives (it steps in until the cube is big)
-                size = 36 + 4.5 * sum(1 for p in looks if p == "act") + 12 * sum(1 for p in looks if p != "act")
-                # ... and lower in the picture, where the approach wants it at that size (as a real cup comes)
-                y = 180 + (0.80 * 360 - 180) * min(1.0, (size - 36) / (0.28 * 360 - 36))
-                if brain.state == "GRASP":
-                    phases.append("act" if brain._act_driving else "script")
-                return [vision.Detection((320 - size / 2, y - size / 2, 320 + size / 2, y + size / 2), 0.9,
-                                         "yogurt")]
-
-        class Policy:
-            chunk, replans, steps, resets, uses_cube, relative_pan = 100, 1, 30, 0, False, False
-
-            def reset(self, survey=None, pan=None):
-                self.resets += 1
-
-            def act(self, frame, joints):
-                acts.append(time.monotonic())
-                return {**joints, "gripper": 90.0}
-
-        brain.detector, brain.policy = Detector(), Policy()
-        runner = asyncio.ensure_future(brain.run())
-        brain.go("IDLE")
-        await reach(brain, "IDLE")
-        brain.go("CHECK")   # no recipe: Check sweeps for any cup
-        await reach(brain, "GRASP")
-        await reach(brain, "VERIFY")
-        messages = [e["message"] for e in brain.events]
-        assert brain.policy.resets == 1 and acts, "the ACT policy never ran"
-        handing = [m for m in messages if "handing over to the scripted grasp" in m]
-        assert handing, messages[-12:]
-        assert ("grown" if trigger == "size" else "s are up") in handing[0], handing[0]
-        assert phases.index("script") > phases.index("act"), "the policy did not drive first"
-        assert "act" not in phases[phases.index("script"):], "the policy drove after the handover"
-        assert any("closing the gripper" in m for m in messages), messages[-8:]
-        runner.cancel()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("sag", [0.0, 3.5, 10.0])
-def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch, sag):
-    """As the jaws come in front of the cube the detector's score falls (0.25 here, under check.confidence), then it
-    sees nothing. The approach keeps following the weak box near where the cube was, and once the cube has gone
-    behind the jaws (its box past jaws_y), losing it means it is between them: close, not look for it again.
-    sag: the lift after closing ends this many degrees short (the real arm, stretched out: 3-4°): fine up to
-    grasp.script.lift_short_ok_deg, Safe Stop beyond."""
-    async def scenario():
-        brain = make_brain(monkeypatch)
-        goto = brain.arm.goto
-
-        async def sagging_goto(pose, speed=None):
-            if sag and brain.detail.startswith("Lifting the cube"):
-                await goto({**pose, "shoulder_lift": pose["shoulder_lift"] + sag}, speed)
-                raise fsm.ArmError(f"arm did not reach its target (blocked?) - error per joint {sag}")
-            await goto(pose, speed)
-
-        brain.arm.goto = sagging_goto
-        brain.wrist = TickingCamera()
-        brain.cfg.grasp.script.update(settle_s=0.0, jaws_y=0.85, track_confidence=0.2)
-        looks = []
-
-        class Detector:
-            def detect(self, frame, min_score):
-                if brain.state != "GRASP":   # Check: the cup straight ahead
-                    return [vision.Detection((300, 160, 340, 220), 0.9, "yogurt")]
-                n = len(looks)
-                looks.append(min_score)
-                x, y, size = 0.45 * 640, (0.57 + 0.04 * n) * 360, (0.12 + 0.015 * n) * 360   # down and nearer
-                bottom = (y + size / 2) / 360
-                score = 0.9 if bottom < 0.85 else 0.25 if bottom < 0.9 else 0.0
-                box = (x - size / 2, y - size / 2, x + size / 2, y + size / 2)
-                return [vision.Detection(box, score, "yogurt")] if score >= min_score else []
-
-        brain.detector = Detector()
-        runner = asyncio.ensure_future(brain.run())
-        brain.go("IDLE")
-        await reach(brain, "IDLE")
-        brain.go("CHECK")   # no recipe: Check sweeps for any cup
-        await reach(brain, "GRASP")
-        while brain.state == "GRASP":
-            await asyncio.sleep(0.02)
-        if sag > brain.cfg.grasp.script.lift_short_ok_deg:
-            assert brain.state == "SAFE_STOP", brain.state
-            runner.cancel()
-            return
-        assert brain.state == "VERIFY", [e["message"] for e in brain.events][-4:]
-        assert not sag or any("fell a little short" in e["message"] for e in brain.events)
-        assert looks[0] == brain.cfg.check.confidence and min(looks) == 0.2   # weak boxes only once following
-        assert any("behind the jaws" in e["message"] for e in brain.events)
-        runner.cancel()
-
-    asyncio.run(scenario())
-
-
 def test_a_shoulder_sagging_under_a_held_cup_still_counts_as_arrived(monkeypatch):
     """Lifting a held cup, the shoulder stops 5.6° short (Verify, 2026-12-12): not "did not reach its target"."""
     async def scenario():
@@ -444,6 +332,21 @@ def test_a_far_pour_goes_as_high_as_the_wrist_can_hold_the_cup_level_instead_of_
 
     reach, height, _ = asyncio.run(scenario(0.06))
     assert 0.44 < reach < 0.46 and 0.175 <= height < 0.235, (reach, height)
+
+    async def measured():   # Carry: the base camera measures the target cup once round, further out than guessed
+        brain = make_brain(monkeypatch)
+        arm = brain.arm
+        await arm.goto({"shoulder_lift": -5.4, "elbow_flex": 86.4, "wrist_flex": -72.7})
+        arm.lock_pitch(arm.pitch())
+
+        async def turned():
+            return -12.0, 0.36
+
+        await brain._move_cup(arm.pos["shoulder_pan"], 0.26, 0.235, "test", turned=turned, slack=0.06)
+        return arm.pos["shoulder_pan"], kinematics.plane(arm.pos)[0]
+
+    pan, reach = asyncio.run(measured())
+    assert pan == pytest.approx(-12.0, abs=0.5) and reach == pytest.approx(0.36, abs=0.005), (pan, reach)
     with pytest.raises(ArmError, match="cannot carry the cup level"):
         asyncio.run(scenario(0.0))
 
@@ -464,6 +367,11 @@ def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_
 def test_full_request_then_safe_stop_and_kill(monkeypatch):
     async def scenario():
         brain = make_brain(monkeypatch)
+        brain.cfg.cups.base_distance["calibrated"] = True   # the base camera sees the target cup 30 cm out, at 30°
+
+        async def from_base(pan, looks=None):
+            return {"reach": 0.30, "cup_pan": 30.0}
+        monkeypatch.setattr(brain, "measure_from_base", from_base)
         runner = asyncio.ensure_future(brain.run())
         brain.go("IDLE")
         await reach(brain, "IDLE")
@@ -479,8 +387,10 @@ def test_full_request_then_safe_stop_and_kill(monkeypatch):
             await reach(brain, state)
         r = brain.request
         assert brain.scene.cups == ["milk", "coffee", "unknown"] and r.plan.target == 2 and r.attempts == 2
-        over_target = 30.0 + brain.cfg.pour.pan_offset_deg   # the target cup's pan, turned on so the lip is over it
-        assert brain.arm.pitch_lock is not None and brain.arm.cmd["shoulder_pan"] == pytest.approx(over_target, abs=0.5)
+        # the held cup's centre over the target cup at 30°: the arm points short of it by the grasp's side offset
+        p, jaws = brain.cfg.pour, fsm.kinematics.plane(brain.arm.cmd)[0]
+        aim = 30.0 - np.degrees(np.arctan2(p.held_side_m, jaws + p.lip_ahead_m)) + p.pan_offset_deg
+        assert brain.arm.pitch_lock is not None and brain.arm.cmd["shoulder_pan"] == pytest.approx(aim, abs=0.5)
         # Safe Stop while the cup is tipped turns it back upright; resumed, the coffee is not poured again.
         for _ in range(100):
             if abs(brain.arm.cmd["wrist_roll"] - r.roll0) > 50:
@@ -646,25 +556,6 @@ def test_the_yogurt_detector_can_be_switched_from_the_ui(monkeypatch, tmp_path):
         brain.use_detector("models/grasp_verify.onnx")
 
 
-def test_servo_step_goes_forward_when_the_table_stops_it_going_down():
-    """Pointing steeply down with the jaw tips at min_height_m and the cube still small, advancing along the line of
-    sight would go down into the table; the step goes forward instead (it hovered over the cube on 2026-12-09)."""
-    from yogurt import grasp, kinematics
-    s = config.load("laptop").grasp.script
-    joints = {"shoulder_pan": -4.9, "shoulder_lift": -15.9, "elbow_flex": 41.4, "wrist_flex": 46.0,
-              "wrist_roll": -78.0, "gripper": 89.6}   # where it hovered on gurt: 24 cm out, 4 cm up, 72° down
-    reach, height, pitch = kinematics.plane(joints)
-    assert height < 0.045 and pitch > 65, (height, pitch)
-    first = grasp.Look(0.45, 0.55, 0.12)
-    start = grasp.Start(first, 0.09, 73.0)
-    look = grasp.Look(0.47, 0.62, 0.20)   # where it should be at this size, but too small: advance
-    pose, why = grasp.servo_step(joints, look, start, s, 1, 70.0)
-    new_reach, new_height, _ = kinematics.plane({**joints, **pose})
-    assert new_height >= s.min_height_m - 0.005, new_height
-    assert new_reach > reach + 0.01, (reach, new_reach, why)
-
-
-
 def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypatch):
     """From the start position the jaw tips move straight in (height and gripper angle stay) until the bottom right
     of the wrist picture is white; then the gripper closes and lifts. The base is turned 5° from where Check
@@ -749,3 +640,23 @@ def test_read_layout_by_word_rules():
     for said in ("milk on the left then coffee, the target is on the right, and the sugar is in the middle",
                  "the sugar is in the middle, the target on the right, milk on the left then coffee"):
         assert read_layout(said).cups(4) == ["milk", "coffee", "sugar", "target"], said
+
+
+def test_calibration_fits_the_pairs_and_keeps_the_numbers(tmp_path, monkeypatch):
+    """The Lab's Calibration tab: pairs measured by hand fit reach = offset + size / width; using the fit sets the
+    running config and writes config/calibration.yaml, which a restart merges over robot.yaml."""
+    from yogurt import basedist, calibration
+    monkeypatch.setattr(basedist, "PAIRS", tmp_path / "base_distance.jsonl")
+    monkeypatch.setattr(calibration, "FILE", tmp_path / "calibration.yaml")
+    cfg = config.load("laptop")
+    assert calibration.fit()[0] is None   # nothing measured yet
+    for width in (0.30, 0.20, 0.15, 0.10):      # a cup 0.05 m past the axis, rim 0.06 m across the lens's spread
+        basedist.record(width, 0.05 + 0.06 / width, 0.0)
+    status = calibration.status(cfg)
+    assert [p["i"] for p in status["pairs"]] == [0, 1, 2, 3] and status["fit"]["rms_m"] < 1e-3
+    found = calibration.apply(cfg)
+    assert found["offset_m"] == pytest.approx(0.05, abs=1e-3) and found["size_m"] == pytest.approx(0.06, abs=1e-3)
+    assert cfg.cups.base_distance.calibrated and cfg.cups.base_distance.size_m == found["size_m"]
+    assert "calibrated: true" in (tmp_path / "calibration.yaml").read_text()
+    calibration.delete_pair(1)
+    assert [p["i"] for p in calibration.status(cfg)["pairs"]] == [0, 1, 2]   # three left, renumbered

@@ -47,7 +47,7 @@ picture on the Pi's CPU, which is why Survey stops to look only every 30° (`cup
 | **Listen** | Records the command. Estimates who is speaking from the two microphones (time difference → bearing) and from mouth movement on each face; turns the arm to face them. No speech in 4 s → Idle. | YuNet face detector (bundled) | — |
 | **Parse** | Speech → text → "is this a yogurt request, and for whom?" "me" → the requester; "him/her/a name" → the other person nearest the requester. Says back what it understood ("Okay, I'll bring the yogurt to your sister.") or why it will not act. | faster-whisper, `gemma3:1b` via Ollama, Piper voice | type the command |
 | **Check** | Raises the wrist camera, sweeps left → right until it sees a cup, then turns until the cup is centred. That is the pre-grasp pose. Nothing found → Idle. | `yogurt_detector.onnx` | **Yogurt centred** button |
-| **Grasp** | `grasp.mode: scripted`: opens the gripper and moves in small steps, one look at the wrist camera each, until the cube sits between the jaws (the green box on the wrist video); closes and lifts. `grasp.mode: act`: runs the ACT policy for `grasp.duration_s`. `grasp.mode: hybrid`: the ACT policy reaches for the cube from the survey pose, as in its demonstrations, until the cube has grown `grasp.hybrid.handoff_at` of the way to its grasp size; then the scripted grasp lines it up between the jaws, closes and lifts. The grasp picker offers each policy on its own and as "…, then the scripted grasp". | scripted: none. act, hybrid: `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
+| **Grasp** | `grasp.mode: scripted-cup`: from the grasp pose, turned `grasp.cup.pan_offset_deg` from where Check centred the cup, moves the jaw tips straight in at one height and one gripper angle until the bottom-right of the wrist picture is white (the cup is in the jaws); closes and lifts. `grasp.mode: act`: runs the ACT policy for `grasp.duration_s`. | scripted-cup: none. act: `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
 | **Verify** | Lifts the cup in front of the wrist camera and asks "is it held?". No → back to Check, for as long as it takes. | `grasp_verify.onnx` (you train it) | **Held / Not held** |
 | **Handoff** | Turns to the target person, reaches out ("Here's your yogurt."), waits for a hand to take the cup (asks again halfway), lets go ("Enjoy!"). Nobody in `handoff.timeout_s` → says so and puts the cup back where the gripper closed on it. | `handoff_grab.onnx` (you train it) | **Taken** |
 | **Return** | Back to the `idle` pose, then Idle. | — | — |
@@ -101,11 +101,13 @@ replace guesses in the config with facts about your robot.
 5. **Microphones.** Measure the distance between the two microphone holes on the base camera and put it
    in `mic.spacing_m`. Speak from the left: if the pink "voice" line shows on the right, set `mic.flip: true`.
 6. **Camera angles.** `hfov_deg` for both cameras are estimates; they only scale the bearings.
-7. **Scripted grasp** (`grasp.script` in `config/robot.yaml`). Run Check, then Grasp, and watch the wrist video:
-   the arm should walk the cube into the green box and close. If the jaws end up beside or above the cube,
-   move `target` (where the cube sits in the picture when it is between the open jaws). If it creeps, raise
-   `reach_gain` / `height_gain`; if it overshoots back and forth, lower them. `min_height_m` keeps the jaw
-   tips off the table: check it with the cube removed before trusting it.
+7. **Scripted cup grasp** (`grasp.cup` in `config/robot.yaml`). Teach the "grasp" pose (Teach / test), run
+   Check, then Grasp, and watch the wrist video. If the jaws end up beside the cup, change `pan_offset_deg`;
+   if they stop short or push the cup, change `white.bottom_right` / `white.whole`. `min_tip_m` keeps the jaw
+   tips off the table.
+8. **Base camera distance.** Carry measures how far out the target cup stands with the base camera only. In
+   the Lab's Calibration tab, stand a cup at 4-6 measured distances, press Measure and save at each, then
+   "Use this fit". Until it is calibrated, Carry stops before pouring.
 
 ## Safety
 
@@ -217,7 +219,7 @@ src/yogurt/audio.py      microphone, voice direction, wake word, speech-to-text
 src/yogurt/vision.py     faces and mouth movement, yogurt detector, classifiers
 src/yogurt/parse.py      the language-model command parser
 src/yogurt/talk.py       spoken replies (Piper text-to-speech)
-src/yogurt/grasp.py      ACT policy runner, and the scripted grasp's steering step
+src/yogurt/grasp.py      ACT policy runner, and the scripted cup grasp's white-picture test
 src/yogurt/kinematics.py SO-101 forward/inverse kinematics (from the so101_new_calib URDF)
 src/yogurt/collect.py    wake-word clips, wrist-image bursts and detector boxes: record, list, move, delete
 src/yogurt/lab.py        grasp demonstration datasets: recording sessions, episode deletion

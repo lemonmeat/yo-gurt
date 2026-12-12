@@ -1,28 +1,21 @@
-"""The grasp, one of four ways (grasp.mode in config/robot.yaml):
+"""The grasp, one of two ways (grasp.mode in config/robot.yaml):
 
-act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstrations. Input is exactly what
-          the demonstrations recorded (the wrist picture and the six joint positions); output is the next joint
-          target. The camera name and picture size come from the trained policy, so a policy trained on a
-          dataset recorded outside the Lab (e.g. with `lerobot-record`, camera "Wrist" at 640x480) runs too.
-scripted  servo_step(): no learned model. Look at the wrist camera, make one small move that brings the cube
-          towards where it sits between the jaws when they close, look again (Brain._scripted_grasp).
-scripted-cup  no model either: straight in towards the cup at one height and one gripper angle, until the
-          picture is white (white_fraction), then close and lift (grasp.cup, Brain._cup_grasp).
-hybrid    both, one after the other: the ACT policy reaches for the cube from the survey pose, where its
-          demonstrations start, then servo_step() lines the cube up between the jaws, closes and lifts
-          (grasp.hybrid, Brain._hybrid_grasp).
+act           GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstrations. Input is exactly what
+              the demonstrations recorded (the wrist picture and the six joint positions); output is the next joint
+              target. The camera name and picture size come from the trained policy, so a policy trained on a
+              dataset recorded outside the Lab (e.g. with `lerobot-record`, camera "Wrist" at 640x480) runs too.
+scripted-cup  no model: straight in towards the cup at one height and one gripper angle, until the picture is
+              white (white_fraction), then close and lift (grasp.cup, Brain._cup_grasp).
 
 The arm's own safety limits apply to whatever either of them sends.
 """
 
 from collections import deque
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import kinematics
 from .arm import JOINTS
 
 SURVEY = "observation.images.survey"   # a two-camera policy's second camera: the attempt's first wrist frame
@@ -80,92 +73,6 @@ class CubeInputs:
                 out[5 + 3 * k:8 + 3 * k] = np.mean([c[0] for c in seen]), np.mean([c[1] for c in seen]), 1.0
         return out
 # -------------------------------------------------------------------------------------------------------------
-
-
-@dataclass
-class Look:
-    """Where the cube is in the wrist picture: its box's centre and height, as fractions of the picture."""
-    x: float
-    y: float
-    size: float
-
-
-@dataclass
-class Start:
-    """The first look of an approach, and where the gripper was then (kinematics.plane)."""
-    look: Look
-    height: float
-    pitch: float
-
-
-def progress(look: Look, start: Start, target) -> float:
-    """How far the cube has grown from its size at the start to its size between the jaws: 0..1."""
-    if target.size <= start.look.size:
-        return 1.0
-    return min(max((look.size - start.look.size) / (target.size - start.look.size), 0.0), 1.0)
-
-
-def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: int, hfov_deg: float
-               ) -> tuple[dict[str, float] | None, str]:
-    """One step of the scripted approach: the next arm pose, or None when the cube sits between the jaws.
-
-    The target (grasp.script.target) is where the cube sits in the wrist picture when the jaws are around it,
-    with the gripper pointing about pitch_deg down (as in the demonstrations it was measured on). Like a person
-    reaching for it, the arm closes in along the line it sees the cube along, and as the cube grows in the
-    picture (from its size at the start to its target size) two things move with it, in step:
-      the spot the cube should sit at  from where it was at the start down to the target
-      the gripper's angle              from where it was at the start to pitch_deg
-    Each step:
-      cube left/right of its spot -> turn the base towards it
-      cube above/below its spot   -> slide the gripper across its pointing direction towards it
-      cube smaller than target    -> advance along the camera's line of sight to the cube (bigger: near enough,
-                                     no move), only while the cube is near its spot, so it never leaves the view
-    The jaw tips stay between min_height_m and the height they started at (an advance the table stops goes
-    forward instead of down); every move is capped at max_step_m
-    and max_tip_deg, both halved once the cube is fine_after of the way to its grasp size. Out of reach at that
-    angle, the gripper leans flatter (up to 40°); raises ValueError if even that cannot get there."""
-    target, first = s.target, start.look
-    # Bigger than the target is close enough: from steeply above, near the jaws the cube looks bigger than when it
-    # was measured, and requiring the size too kept the gripper hovering over it (2026-12-09).
-    off = (abs(look.x - target.x), abs(look.y - target.y), max(0.0, target.size - look.size))
-    if max(off) <= s.tolerance:
-        return None, "the cube sits between the jaws"
-    grown = progress(look, start, target)
-    fine = 0.5 if grown >= s.fine_after else 1.0                   # near the cube: smaller, more careful steps
-    spot_x, spot_y = first.x + (target.x - first.x) * grown, first.y + (target.y - first.y) * grown
-    dx, dy, dsize = look.x - spot_x, look.y - spot_y, look.size - target.size
-    reach, height, pitch = kinematics.plane(joints)
-    seen = np.radians(pitch + (look.y - 0.5) * hfov_deg * 9 / 16)    # line of sight to the cube (16:9 picture)
-    down = np.radians(pitch)
-    sight, across = np.array([np.cos(seen), -np.sin(seen)]), np.array([np.sin(down), np.cos(down)])
-    slide = -s.slide_gain * dy                                     # dy < 0: cube above its spot -> slide "up"
-    # Only ever in, never back: a cube that looks too big is near enough, and backing off along the line of sight
-    # (nearly straight up, pointing steeply down) undid the slide that brings it down into the jaws: it hovered.
-    advance = max(0.0, s.advance_gain * -dsize / target.size) if max(abs(dx), abs(dy)) <= s.advance_within else 0.0
-    move = slide * across + advance * sight
-    move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
-    if advance > 0 and (blocked := s.min_height_m - (height + move[1])) > 0:
-        # The table is in the way. Pointing steeply down (as after the ACT policy, 70-77°) the line of sight to the
-        # cube runs almost straight down, so advancing along it would only press the jaws on the table, and the
-        # gripper hovered over the cube (2026-12-09). Go forward by what could not go down: the open jaws close in
-        # on the cube at table height instead.
-        move = move + np.array([blocked, blocked])
-        move *= min(1.0, s.max_step_m * fine / max(np.hypot(*move), 1e-9))
-    reach, height = reach + move[0], min(max(s.min_height_m, height + move[1]), start.height)
-    tip = start.pitch + (s.pitch_deg - start.pitch) * grown - pitch
-    pitch += min(max(tip, -s.max_tip_deg * fine), s.max_tip_deg * fine)
-    # Too far out to point that steeply down: lean the gripper flatter, as a person reaching far does.
-    for flatter in range(0, 41, 5):
-        if (pose := kinematics.solve(joints, reach, height, pitch - flatter)) is not None:
-            pitch -= flatter
-            break
-    else:
-        raise ValueError(f"the arm cannot reach {reach * 100:.0f} cm out at {height * 100:.0f} cm high")
-    pose["shoulder_pan"] = joints["shoulder_pan"] + pan_sign * dx * hfov_deg * s.pan_gain
-    why = (f"cube {grown * 100:.0f}% of the way to its grasp size, {abs(dx) * 100:.0f}% {'right' if dx > 0 else 'left'}"
-           f" and {abs(dy) * 100:.0f}% {'below' if dy > 0 else 'above'} where it should be: gripper to "
-           f"{reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down")
-    return pose, why
 
 
 def white_fraction(frame: np.ndarray, x0: float = 0.0, y0: float = 0.0, level: int = 150, spread: int = 45) -> float:

@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 from aiohttp import web
 
-from . import collect, config, lab, overlay
+from . import basedist, calibration, collect, config, lab, overlay
 from .arm import JOINTS, Arm
 from .audio import Mic
 from .cameras import Camera
@@ -206,6 +206,34 @@ def make_app(cfg, brain: Brain) -> web.Application:
         brain.signal(body["name"], body.get("value", True))
         return web.json_response({"ok": True})
 
+    @routes.route("*", "/api/base_distance")
+    async def base_distance(request):
+        """Calibrate the base camera's distance (basedist.py): the cup straight in front of the arm, the arm still
+        (Idle or Safe Stop). GET: measure it and say what the current numbers make of it. POST {"reach_m": 0.25},
+        measured from the pan axis to the cup's centre: measure it and keep the pair in data/base_distance.jsonl."""
+        if brain.state not in ("IDLE", "SAFE_STOP"):
+            return web.json_response({"error": f"only in Idle or Safe Stop (now {brain.state})"}, status=409)
+        body = await request.json() if request.method == "POST" else {}
+        pan = brain.arm.pos["shoulder_pan"]
+        seen = await brain.measure_from_base(pan, looks=3)
+        if seen is None:
+            last = brain.base_seen or {}
+            seen_words = (f"it saw {len(last['boxes'])} cup box(es) in the picture, scores {last['scores']}, none "
+                          "straight ahead and whole" if last.get("boxes") else "it saw no cup in the picture at all")
+            return web.json_response({"error": "the base camera sees no cup straight ahead, not cut off at a side "
+                                               f"(within {cfg.cups.base_distance.band_deg}° of the picture's centre): "
+                                               + seen_words,
+                                      "boxes": last.get("boxes", []), "scores": last.get("scores", [])}, status=404)
+        out = {"pan": round(pan, 1), "width": round(seen["width"], 4), "box": seen["box"],
+               "reach_m": None if seen["reach"] is None else round(seen["reach"], 4),
+               "calibrated": cfg.cups.base_distance.calibrated}
+        if "reach_m" in body:
+            basedist.record(seen["width"], float(body["reach_m"]), pan)
+            out["recorded"] = float(body["reach_m"])
+            brain.say(f"base distance pair: {seen['width']:.3f} of the picture wide = "
+                      f"{float(body['reach_m']) * 100:.1f} cm")
+        return web.json_response(out)
+
     @routes.post("/api/reconnect")
     async def reconnect(request):
         await asyncio.to_thread(brain.connect)
@@ -234,7 +262,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
 
     @routes.post("/api/grasp/policy")
     async def grasp_policy(request):
-        """Grasp with another ACT checkpoint (or the scripted grasp) from now on: Idle or Safe Stop only."""
+        """Grasp with another ACT checkpoint (or the scripted cup grasp) from now on: Idle or Safe Stop only."""
         choice = (await request.json())["id"]
         await asyncio.to_thread(brain.use_grasp_policy, choice)
         return web.json_response(await asyncio.to_thread(brain.grasp_policies))
@@ -316,6 +344,25 @@ def make_app(cfg, brain: Brain) -> web.Application:
             return await asyncio.to_thread(lookup, *args)
         except (LookupError, ValueError):
             raise web.HTTPNotFound() from None
+
+    @routes.get("/api/lab/calibration")
+    async def lab_calibration(request):
+        """The saved distance numbers, the pairs measured so far and the fit over them (calibration.py)."""
+        return web.json_response(await asyncio.to_thread(calibration.status, cfg))
+
+    @routes.post("/api/lab/calibration/apply")
+    async def lab_calibration_apply(request):
+        """Use the fit over the base camera's pairs now and keep it in config/calibration.yaml."""
+        found = await asyncio.to_thread(calibration.apply, cfg)
+        brain.say(f"base camera distance calibration: offset {found['offset_m'] * 100:.1f} cm, size "
+                  f"{found['size_m']:.4f} m, {found['n']} pairs, off by {found['rms_m'] * 100:.1f} cm on average")
+        return web.json_response({"fit": found, **await asyncio.to_thread(calibration.status, cfg)})
+
+    @routes.post("/api/lab/calibration/delete")
+    async def lab_calibration_delete(request):
+        body = await request.json()
+        await asyncio.to_thread(calibration.delete_pair, int(body["i"]))
+        return web.json_response(await asyncio.to_thread(calibration.status, cfg))
 
     @routes.get("/api/lab/wake")
     async def lab_wake(request):

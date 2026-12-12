@@ -221,6 +221,7 @@
       <button class="btn" id="forget-layout">Forget layout</button></div>
     <div class="row"><button class="btn" data-signal="cup_here" data-in="SURVEY">Cup here</button>
       <button class="btn" data-signal="cups_done" data-in="SURVEY">Cups done</button>
+      <button class="btn" data-signal="flowing" data-in="POUR">Flowing</button>
       <button class="btn" data-signal="poured" data-in="POUR">Poured</button></div>
     <div class="row"><button class="btn" data-signal="found" data-in="CHECK">Cup centred</button>
       <button class="btn" data-signal="grasped" data-in="GRASP">Grasp done</button>
@@ -245,7 +246,7 @@
     <table class="kv" id="health"></table>
     <!-- the pickers live in their model's row of the table above (renderHealth moves them there once) -->
     <div hidden>
-      <div id="pick-policy"><select class="picker" id="policy" aria-label="Grasp model" title="Which ACT checkpoint, the scripted grasp, the scripted cup grasp, or a checkpoint then the scripted grasp (hybrid) Grasp uses. Idle or Safe Stop"></select>
+      <div id="pick-policy"><select class="picker" id="policy" aria-label="Grasp model" title="Which Grasp uses: the scripted cup grasp or an ACT checkpoint. Idle or Safe Stop"></select>
         <span class="note" id="policy-note"></span></div>
       <div id="pick-detector"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart. Idle or Safe Stop"></select>
         <span class="note" id="detector-note"></span></div>
@@ -336,7 +337,7 @@ $("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies
 // ---- grasp model picker ----
 function showPolicies(p) {
   const sel = $("policy");
-  sel.innerHTML = p.policies.map(o => `<option value="${esc(o.id)}">${esc(o.name)}${o.id === "scripted" ? "" : " (" + esc(o.cameras.join(" + ")) + ")"}</option>`).join("");
+  sel.innerHTML = p.policies.map(o => `<option value="${esc(o.id)}">${esc(o.name)}${o.id === "scripted-cup" ? "" : " (" + esc(o.cameras.join(" + ")) + ")"}</option>`).join("");
   sel.value = p.current;
   $("policy-note").textContent = p.switching ? "loading…" : "";
 }

@@ -29,6 +29,7 @@ models/
 # Recorded data (instructions and scripts under data/ are tracked, recordings are not)
 data/grasp_act/*/
 data/yogurt_detection/labels/
+data/cup_distance.jsonl
 
 # Media
 media/
@@ -54,3 +55,6 @@ media/
 
 # HailoRT writes its log into the folder it runs from
 hailort*.log
+
+# Distance pairs measured by hand in the Lab
+data/base_distance.jsonl

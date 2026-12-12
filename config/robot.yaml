@@ -90,8 +90,25 @@ cups:
   survey_min_sightings: 2 # ... and a cup needs this many pictures (at 30° steps each is in view of 2-4)
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
   held_pct: [35, 60]      # Verify: the gripper stopped this far open counts as holding the cup. It is sent to
-                          # script.squeeze_pct (45) so as not to crush it: shut around the cup or not, it stops
+                          # grasp.squeeze_pct (45) so as not to crush it: shut around the cup or not, it stops
                           # about there, and the position cannot say which. Only jaws left open (70) fail.
+  base_distance:          # how far out the target cup stands, from the base camera (basedist.py): Carry turns the arm
+                          # to it, then reach = offset_m + size_m / (box width / picture width): the cups are
+                          # identical, and their rims always in view (their feet are below the picture). One picture,
+                          # ~1 s on the Pi's CPU, once per drink (the target cup does not move)
+    calibrated: false     # false: measured and said, but Carry goes on using the wrist camera's distance. Calibrate:
+                          # POST /api/base_distance {"reach_m": ...} at 4-6 distances, then
+                          # `uv run python -m yogurt.basedist` prints the two numbers below (and calibrated: true)
+    offset_m: 0.0         # PLACEHOLDER: one pair only (a cup 29.0 cm out was 0.3227 of the picture wide, 2026-12-12),
+    size_m: 0.0936        # so size = 0.29 x 0.3227 with no offset. Fit properly in the Lab's Calibration tab
+    rim_m: 0.09           # the cups' rim, across: with size_m it gives the lens's real angle (basedist.angle)
+    band_deg: 10          # only a cup this near where Survey put it in the base picture is measured, the nearest one
+                          # if several (6 missed a target cup 6.8° off, 2026-12-12; neighbours stand 20°+ apart)
+    near_labels: [chair, bottle, vase, wine glass, bowl]   # what the detector calls a cup this near ...
+    near_confidence: 0.4  # ... taken as the cup (if straight ahead and whole) only when no cup label was found
+    confidence: 0.15      # detector score that counts here (check.confidence is higher): a near cup is big and cut off
+                          # at the bottom of the picture, which scores low
+    looks: 2              # pictures tried before giving up (it stops at the first that shows the cup)
 
 # Pouring (Carry, Pour, Put back). Heights and reaches are the point between the jaw tips (kinematics.py).
 pour:
@@ -104,17 +121,18 @@ pour:
                           # within reach of the wrist at every cup distance from 20 to 40 cm)
   height_m: 0.235         # held this high over the target cup to pour (0.18, then 0.205 hit the target cup with the
                           # bottom of the tipped cup, 2026-12-12; below carry_height_m, reachable at 25-40 cm out)
-  reach_m: null           # how far out the target cup stands; null: how far out the cup being poured stood
-  centre_ahead_m: 0.022   # ... plus this: the jaws close on a cup's near side, so its centre (what the lip goes over)
-                          # stands about its radius (4 cm) further out than the point between the jaw tips, less 0.6 cm
-                          # for every degree of pan_offset_deg past 10 (turning the cup round the base moves the lip
-                          # out: at 15° the distance was 3 cm too far, 2026-12-12)
   height_slack_m: 0.06    # the cup cannot be held level this high this far out (about 0.235 m at 42 cm, 0.20 at 45):
                           # it goes as high as it can, at most this far below height_m, instead of Safe Stop
-  pan_offset_deg: 13      # scripted: turn this much past the target cup, so the cup's lip, not the gripper, is over
-                          # it (the cup turns about the gripper's axis: 13° measured 2026-12-12). act: not used, Carry
-                          # stops right over the target cup, where pour takes start;
-                          # pour takes record the pan relative to that start, and the policy sees its start as 0
+  held_side_m: -0.040    # scripted: the side grasp holds the cup's centre this far to the side of the arm's line (+:
+                          # larger pan, the robot's right): the base camera saw it 5.1° right of where the arm pointed,
+                          # 38 cm out, 2026-12-12. Lower it to move the arm right over the target (-0.030 -> -0.060:
+                          # 3 cm right; then set to -0.040 on the robot, 2026-12-12), raise it to move the arm left.
+                          # Carry turns the arm short of the target cup by asin(held_side / reach) and stops the jaws
+                          # at sqrt(reach² - held_side²), so the cup's centre is over the target cup's centre
+  pan_offset_deg: 0       # ... then turns this much further (+: larger pan), for the lip of the tipped cup if pours
+                          # land beside the target cup (+10 put the upright cup 12° past it, 2026-12-12)
+  lip_ahead_m: 0.0        # ... and stops the jaws this much shorter (the lip ahead of the cup's centre, along the
+                          # gripper). act: none of these, the policy starts with the cup over the target cup
   tilt_deg: 100           # wrist_roll turned by this much to tip the cup ...
   roll_sign: 1            # ... this way (+1: wrist_roll up)
   tilt_speed_dps: 40
@@ -124,6 +142,37 @@ pour:
     milk: {little: 1.0, normal: 2.0, lots: 3.0}
     chocolate: {little: 1.0, normal: 2.0, lots: 3.0}
     sugar: {little: 0.7, normal: 1.4, lots: 2.0}
+  # Scripted pour by flow (pourflow.py): tip fast to just before a full cup would pour, creep until the flow box sees
+  # the liquid reach the lip, then follow the volume down at rate_ml_s for the recipe's seconds. The angle the flow
+  # starts at says how full the cup is, so a full and a half-empty cup pour the same amount. Off: the timed hold at
+  # tilt_deg above. Every pour's scores are appended to data/pour_flow.jsonl, to set the threshold from.
+  # Costs against the timed hold: the creep, about (onset - fast tilt) / creep_dps, up to ~3 s a pour for a
+  # half-empty cup; the tip back is shorter (from where the pour ended, not tilt_deg).
+  flow:
+    enabled: true
+    box: {x: 0.44, y: 0.60, w: 0.16, h: 0.16}  # the flow box over the lip, fractions of the wrist picture (was x 0.5,
+                          # y 0.45, h 0.25: the lip is lower and further left; this one is 84% on the cup's lower-left
+                          # rim in a screenshot of a pour, 2026-12-12)
+                          # (centre x, y; width, height): on the cup, off the background. Drawn on the wrist video
+                          # while a cup is held
+    pixel_delta: 25       # PLACEHOLDER a pixel has changed when it is this many grey levels off the reference ...
+    cup_level: 150        # ... only pixels that were cup in the reference are watched (darkest channel at least
+    spread: 45            #     this, channels within `spread`: white; the background turns with the wrist) ...
+    liquid_level: 110     # ... and one counts once it no longer looks like the cup: darker than this, or coloured
+                          # (coffee at the lip; a shadow crossing the turning cup only greys it, measured on every
+                          # pour of 2026-12-12: 0.08 at most). Milk, as white as the cup, is not seen
+    threshold: 0.15       # PLACEHOLDER ... and the liquid is at the lip once this share of the cup has changed ...
+    frames: 2             # ... in this many frames in a row (~33 ms each)
+    latency_s: 0.1        # the frame that showed it is this old: the flow started this much creep earlier
+    creep_dps: 15         # tipping speed while watching for the flow
+    margin_deg: 8         # tip fast to this short of where a full cup (full_ml) would pour
+    max_onset_deg: 85     # no flow seen by this tilt: taken as the start anyway (said, and noted in the trace)
+    lead_deg: 4           # PLACEHOLDER tipped this far past the volume's lip angle, so some stands above the lip
+    rate_ml_s: 20         # PLACEHOLDER the steady flow; the amount is rate_ml_s x seconds (measure on a scale)
+    cup_radius_m: 0.035   # PLACEHOLDER the ingredient cups' inside radius ...
+    cup_height_m: 0.09    # PLACEHOLDER ... and height to the rim
+    full_ml: 250          # PLACEHOLDER the most an ingredient cup is ever filled with
+    save_crops: true      # save the flow box of every frame under data/pour_flow/ (calibrating; turn off after)
 
 wake:
   threshold: null         # null = use the threshold saved with the trained model
@@ -161,12 +210,13 @@ grasp:
   n_action_steps: [100, 60, 50, 30]
   image_width: 640        # Lab demos record the wrist frame at this size (a trained policy uses its own)
   image_height: 360
-  mode: scripted          # act: the ACT policy (models.act_grasp). scripted: grasp.script below, no model.
-                          # hybrid: the ACT policy reaches for the cube, then grasp.script's grasp (grasp.hybrid)
-  # Hybrid grasp: the ACT policy reaches for the cube from the survey pose, where its demonstrations start, while
-  # the detector follows the cube in the wrist picture; then the scripted grasp (below) lines the cube up between
-  # the jaws, closes and lifts. (The other way round, the policy was handed a pose it had never seen: 3-4 cm up at
-  # 50° down where its demos are 13 cm up at 62°, and ignored the cup; 2026-12-09.)
+  mode: scripted-cup      # scripted-cup: grasp.cup below, no model. act: the ACT policy (models.act_grasp)
+  squeeze_pct: 45         # gripper command that holds a cup (shut would crush it; the jaws stop there at most)
+  squeeze_s: 0.6          # wait for the jaws to close before lifting
+  lift_m: 0.06            # after closing, lift the cup this much
+  lift_speed_dps: 30
+  lift_short_ok_deg: 6    # a lift whose joints end this near their targets is done: stretched out, the arm sags
+                          # 3-4° short under its own weight, past arm.tolerance_deg (Safe Stop on 2026-12-09)
   # Pan relative to where the grasp starts: the ACT policy is told the base started at pan_reference_deg (null: the
   # mean pan of its own training data, from its saved stats; -34° for act_grasp/040000) wherever Check centred the
   # cube, and its pan commands are turned back by the same angle. The wrist camera turns with the base, so the cube
@@ -176,48 +226,6 @@ grasp:
   # sees its start as 0. If that dataset is not on this machine it cannot be told: set pan_reference_deg: 0.
   relative_pan: true
   pan_reference_deg: null
-  hybrid:
-    handoff_at: 0.5         # hand over once the cube has grown this far from its size at the start to its grasp
-                            # size (grasp.progress: 0 = where Check left the arm, 1 = between the jaws), or once it
-                            # is lost behind the jaws (script.jaws_y)
-    duration_s: 15          # the most the ACT policy drives; then the scripted grasp takes over from where it is
-                            # (if the policy's gripper holds the cube before that: Verify)
-  # Scripted grasp (grasp.servo_step): from the survey pose, look at the wrist camera and make one small move at a
-  # time until the cube sits where it sits between the jaws, then close and lift. Distances are those of the SO-101
-  # model (kinematics.py): reach and height of the point between the jaw tips, from the base.
-  script:
-    target: {x: 0.54, y: 0.80, size: 0.28}  # the cube between the open jaws: box centre and height, fractions of
-                            # the wrist picture (measured on the Lab's grasp demonstrations at the moment they closed)
-    tolerance: 0.05         # lined up when x, y and size are all this near the target (its spread over the demos)
-    pitch_deg: 65           # gripper angle below horizontal at the cube (survey pose: 34), as when target was measured
-    slide_gain: 0.15        # metres slid across the pointing direction per picture-height the cube is off
-    max_tip_deg: 8          # most the gripper's angle changes per step
-    advance_gain: 0.10      # metres advanced per unit the cube is too small (relative to its target size)
-    advance_within: 0.15    # only advance while the cube is this near where it should be in the picture
-    pan_gain: 0.5           # share of the cube's left/right angle turned per step
-    max_step_m: 0.03        # never move more than this per step
-    fine_after: 0.7         # once the cube has grown this far to its grasp size: half-size steps, and losing
-                            # sight of it means it is between the jaws (close) rather than lost (Check again)
-    # The jaws hide the cube's lower part in the last ~1.5 s of the way in. In 6 demonstrations (collection_1201_1,
-    # the 4 s before the jaws closed) the detector's box stayed right then (same place and size from frame to frame)
-    # but once its bottom edge passed 0.85 of the picture a third of its scores were 0.20-0.35, under
-    # check.confidence (none under 0.20); some frames showed nothing, and in 3 of 6 the cube was gone for the last
-    # ~1 s, last seen with its box's bottom at 0.83-0.96. After the jaws close it is gone altogether.
-    track_confidence: 0.2   # score enough for the cube the approach is already following ...
-    track_jump: 0.15        # ... if its centre is this near (picture fractions) where the cube was last seen
-    jaws_y: 0.80            # a cube whose box reaches below this line (fraction of the picture height from the top)
-                            # is going behind the jaws: losing sight of it then means it is between them (close)
-    min_height_m: 0.035     # never take the jaw tips lower than this (the table is about 2 cm below)
-    final_push_m: 0.025     # once lined up, push the open jaws this much further along the gripper, then close
-    open_pct: 90            # gripper opening on the way in: wide, so the jaws clear a cube turned at an angle
-    squeeze_pct: 45         # gripper command that holds a cup (shut would crush it; the jaws stop there at most)
-    squeeze_s: 0.6          # wait for the jaws to close before lifting
-    lift_m: 0.06
-    lift_short_ok_deg: 6    # a lift whose joints end this near their targets is done: stretched out, the arm sags
-                            # 3-4° short under its own weight, past arm.tolerance_deg (Safe Stop on 2026-12-09)
-    speed_dps: 30
-    settle_s: 0.3           # pause before each look, so the picture is sharp
-    max_steps: 30           # then give up and look for the cube again (Check)
   # Scripted cup grasp (mode: scripted-cup, Brain._cup_grasp): no model, no stepping towards a detector box. Go to
   # the "grasp" pose (Teach / test in the UI; until taught, `start` below) with the base turned pan_offset_deg from
   # where Check centred the cup (the gripper opens to the right, so the base points a little left of the cup's
@@ -245,7 +253,8 @@ grasp:
     timeout_s: 30           # longest the way in takes
     blocked_deg: 10         # a joint this far from where it was sent for blocked_s: something is in the way -> close
     blocked_s: 1.0
-    final_push_m: 0.0       # once it is white, push the open jaws this much further in before closing
+    final_push_m: 0.03      # once it is white, push the open jaws this much further in before closing, so the cup
+                            # sits deeper in the gripper (0 closed on its front edge, 2026-12-12)
     white:
       level: 150            # a pixel is "white" when its darkest colour channel is at least this (0-255) ...
       spread: 45            # ... and its colours are within this of each other (not coloured)
@@ -294,6 +303,12 @@ verify:
   white_spread: 45        # ... this of each other (as grasp.cup.white)
   autopilot_judge: model  # what decides held/empty under the autopilot: model (grasp_verify's P(held) on the gripper
                           # box) or gripper (where the gripper stopped: 5-17 % shut = held). Both are recorded.
+  carry_check:            # Carry, once up at carry height: is the cup still in the jaws? (Verify cannot tell: an empty
+                          # gripper also stops at the 45 % it is sent to; an empty one was "poured" at 16:40 on
+                          # 2026-12-12.) The held cup sits in the same place in the wrist picture in every pose.
+    region: {x1: 0.45, y1: 0.60, x2: 0.80, y2: 0.85}   # inside the held cup (fractions of the wrist picture)
+    white: 0.8            # held when this share of the region is white (white_level, white_spread) ...
+    frames: 3             # ... in the median of this many new pictures. Not: back to Check, gripper open
 
 handoff:
   timeout_s: 15           # nobody takes it -> put it back

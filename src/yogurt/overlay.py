@@ -7,19 +7,19 @@ Both cameras: every cup Survey found, tagged with what it holds (coffee, milk, .
               by the direction it was seen in, and cups out of the picture's boxes get a marker along its top edge;
               on the base camera, markers along the bottom.
 Wrist camera: cup detections, how far the cup is from the centre line, and the live answers of the
-              grasp-verification and hand-off models; in a scripted or hybrid grasp, where the cube has to end up
-              (between the jaws) for the gripper to close, and the line below which the jaws hide it; in Verify,
-              Handoff and Safe Stop, the gripper box, the square of the picture both of those models look at
+              grasp-verification and hand-off models; in Verify, Handoff and Safe Stop, the gripper box, the square of the picture both of those models look at
               (gripper_box).
 
 The state and its 'why' sentence are not drawn here: the pages show them as text next to the feeds,
 where they stay sharp (OpenCV's font blurs once the JPEG is scaled in the browser).
 """
 
+import time
+
 import cv2
 import numpy as np
 
-from . import vision
+from . import pourflow, vision
 from .fsm import WRIST_FACE_STATES
 
 STREAM_WIDTH = 800
@@ -137,6 +137,22 @@ def draw_base(frame: np.ndarray, brain) -> np.ndarray:
             text, colour = _cup_text(tag)
             cv2.drawMarker(img, (x, height - 84), colour, cv2.MARKER_DIAMOND, 14, 2)
             _tag_label(img, text, x + 10, height - 80, colour, used)
+    seen = brain.base_seen   # the base camera's last distance measurement (Carry, /api/base_distance)
+    if seen is not None and time.monotonic() - seen["t"] < 15:
+        k = width / seen["size"][0]
+        for box in seen["boxes"]:
+            if box != seen["box"]:
+                bx1, by1, bx2, by2 = (int(v * k) for v in box)
+                cv2.rectangle(img, (bx1, by1), (bx2, by2), GREY, 1)
+        if seen["box"] is not None:
+            x1, y1, x2, y2 = (int(v * k) for v in seen["box"])
+            cv2.rectangle(img, (x1, y1), (x2, y2), YELLOW, 2)
+            cv2.line(img, (x1, y1 + 4), (x2, y1 + 4), YELLOW, 3)   # its width: what the distance comes from
+            far = "?" if seen["reach"] is None else f"{seen['reach'] * 100:.0f} cm"
+            note = "" if brain.cfg.cups.base_distance.calibrated else " (uncalibrated)"
+            _label(img, f"{seen['width']:.3f} wide: {far}{note}", x1, y1 - 10, YELLOW, 0.45)
+        else:
+            _label(img, "distance: no cup on the table where the arm points", 10, 44, YELLOW, 0.45)
     # Where the arm points, in this camera's terms.
     aim = column(brain.arm.pos["shoulder_pan"])
     cv2.drawMarker(img, (aim, height - 12), ORANGE, cv2.MARKER_TRIANGLE_UP, 20, 2)
@@ -207,16 +223,6 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
                 text, colour = _cup_text(tag)
                 cv2.drawMarker(img, (x, 12), colour, cv2.MARKER_TRIANGLE_DOWN, 16, 2)
                 _tag_label(img, text, x - 20, 38, colour, used, step=-20)
-    if (jaws := view.get("jaws_y")) is not None:   # scripted approach: a cube lost below this line is between the jaws
-        y = int(jaws * height)
-        for x in range(0, width, 16):
-            cv2.line(img, (x, y), (min(x + 8, width), y), ORANGE, 1)
-        _label(img, "behind the jaws below here", 8, y - 6, ORANGE, 0.45)
-    if (target := view.get("target")) is not None:  # scripted/hybrid grasp: the arm moves until the cube fills this
-        x, y, half = int(target[0] * width), int(target[1] * height), int(target[2] * height / 2)
-        cv2.rectangle(img, (x - half, y - half), (x + half, y + half), GREEN, 2)
-        cv2.drawMarker(img, (x, y), GREEN, cv2.MARKER_CROSS, 16, 2)
-        _label(img, "the cube goes here, then the gripper closes", x - half, y - half - 8, GREEN, 0.45)
     if brain.state in WRIST_FACE_STATES:   # faces on the wrist camera (by pixel), named after the base camera's
         target = brain.request.target.id if brain.request.target is not None else None
         for face in brain.wrist_faces.visible():
@@ -232,6 +238,11 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
         d, lk = brain.wrist_faces.detect, brain.wrist_faces.look
         _label(img, f"faces: {d.per_s:.0f}/s, YuNet {d.ms:.0f} ms, SFace {lk.ms:.0f} ms", 8, height - 36, MAGENTA,
                0.45)
+    if brain.state in ("VERIFY", "CARRY", "POUR", "SAFE_STOP"):   # the lip Pour watches for the flow (pour.flow.box)
+        x1, y1, x2, y2 = pourflow.flow_box_pixels(width, height, brain.cfg.pour.flow.box)
+        flowing = (f := view.get("flow")) is not None and f["score"] >= f["threshold"]
+        cv2.rectangle(img, (x1, y1), (x2, y2), CUP_COLOURS["coffee"] if not flowing else GREEN, 2)
+        _label(img, "flow box" + (f" {f['score']:.2f}" if f else ""), x1 + 4, y2 - 6, WHITE, 0.45)
     if brain.state in ("VERIFY", "HANDOFF", "SAFE_STOP"):  # the square the verify and hand-off models look at
         x1, y1, x2, y2 = vision.gripper_box_pixels(width, height, brain.cfg.gripper_box)
         cv2.rectangle(img, (x1, y1), (x2, y2), WHITE, 2)
@@ -239,6 +250,9 @@ def draw_wrist(frame: np.ndarray, brain, track: bool = False) -> np.ndarray:
     row = 0
     if "held_p" in view:
         _bar(img, "P(held)", view["held_p"], brain.cfg.verify.threshold, row)
+        row += 1
+    if "flow" in view:
+        _bar(img, "lip changed", view["flow"]["score"], view["flow"]["threshold"], row)
         row += 1
     if "grab_p" in view:
         _bar(img, "P(grabbed)", view["grab_p"], brain.cfg.handoff.threshold, row)

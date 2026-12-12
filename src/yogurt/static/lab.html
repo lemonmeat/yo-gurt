@@ -206,6 +206,8 @@
   @media (max-width:1000px) { .cols2 { grid-template-columns:1fr; } }
   .ctitle { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--g500); margin:0 0 10px; }
   .ctitle.mt { margin-top:20px; }
+  .modelline.mt, table.clips.mt { margin-top:14px; }
+  #calibration .modelline { display:block; margin-bottom:6px; line-height:1.5; }
   .seg { display:inline-flex; border:1px solid var(--g800); border-radius:8px; overflow:hidden; flex-wrap:wrap; }
   .seg button { background:var(--g950); border:0; border-right:1px solid var(--g800); color:var(--g400); padding:8px 14px; font-size:13px; cursor:pointer; }
   .seg button:last-child { border-right:0; }
@@ -319,6 +321,7 @@
     <button data-tab="grasp">Demonstrations</button>
     <button data-tab="images">Wrist images <span class="live" id="tab-cap" hidden title="Saving pictures"></span></button>
     <button data-tab="wake">Wake word</button>
+    <button data-tab="calibration">Calibration</button>
   </nav>
   <div class="grow"></div>
   <span class="pill" id="robot-pill" title=""><i></i><span>…</span></span>
@@ -539,6 +542,36 @@
   <div class="card">
     <div class="ihead" id="w-head"></div>
     <div class="cliplist"><table class="clips"><tbody id="w-rows"></tbody></table></div>
+  </div>
+</main>
+
+<!-- ============================== calibration ============================== -->
+<main id="calibration" hidden>
+  <div class="toolbar">
+    <h2><svg class="i" style="color:var(--orange)"><use href="#i-db"/></svg>Calibration — how far out a cup stands</h2>
+    <div class="grow"></div>
+    <span class="dim" id="cal-note" style="font-size:12px"></span>
+  </div>
+  <div class="hint" style="margin:0 0 12px">The base camera turns the target cup's width in the picture into a distance:
+    reach = offset + size ÷ width, measured from the base's pan axis to the cup's centre. Fit it from a few cups at
+    different distances; “Use this fit” sets the numbers now and keeps them in config/calibration.yaml.</div>
+  <div style="max-width:720px">
+    <div class="card pad" id="cal-base">
+      <div class="ctitle">Base camera — the target cup</div>
+      <div class="hint" style="margin:0 0 10px">Stand a cup straight in front of the arm, the arm pointing at it, in Idle or
+        Safe Stop. Measure from the pan axis to the cup's centre with a ruler, type it, press Measure and save. Repeat at 4–6
+        distances across the table (about 20–45 cm).</div>
+      <div class="recrow">
+        <input type="number" class="num" id="cal-reach" min="5" max="80" step="0.5" aria-label="Distance in centimetres"><span class="dim">cm</span>
+        <button class="btn" id="cal-save">Measure and save</button>
+        <button class="btn ghost" id="cal-look" title="Look at the cup and say what the saved numbers make of it, without saving a pair">Measure only</button>
+      </div>
+      <div class="hint" id="cal-last"></div>
+      <div class="modelline mt" id="cal-base-saved"></div>
+      <div class="modelline" id="cal-base-fit"></div>
+      <button class="btn sm" id="cal-base-use">Use this fit</button>
+      <table class="clips mt"><tbody id="cal-base-rows"></tbody></table>
+    </div>
   </div>
 </main>
 
@@ -804,7 +837,7 @@ document.querySelectorAll(".overlay").forEach(o => {
 
 // ---------------------------------------------------------------- tabs and addresses
 // #grasp/<dataset>/<episode> · #images/<dataset>/<label>/<burst> · #wake/<filter>
-const TABS = ["grasp", "images", "wake"];
+const TABS = ["grasp", "images", "wake", "calibration"];
 function readHash() {
   const parts = location.hash.slice(1).split("/").filter(x => x !== "").map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   return TABS.includes(parts[0]) ? {tab:parts[0], rest:parts.slice(1)} : {tab:"grasp", rest:parts};
@@ -838,13 +871,14 @@ function render() {
   else if (view === "grasp") renderBrowseButtons();
   else if (view === "images") renderImagesLive();
   else if (view === "wake") renderWakeLive();
+  else if (view === "calibration") renderCalibLive();
 }
 
 function setView(v) {
   if (v === view) return;
   const was = view;
   view = v;
-  [["browse", "grasp"], ["record", "record"], ["images", "images"], ["wake", "wake"]].forEach(([id, name]) => $(id).hidden = v !== name);
+  [["browse", "grasp"], ["record", "record"], ["images", "images"], ["wake", "wake"], ["calibration", "calibration"]].forEach(([id, name]) => $(id).hidden = v !== name);
   if (was === "grasp") pauseVideo();
   if (was === "wake") stopClip();
   if (v !== "record") feed(false);
@@ -852,6 +886,7 @@ function setView(v) {
   if (v === "grasp") loadDatasets();
   if (v === "images") { writeHash("images", iset ? dsOf(iset) : null, iset ? lbOf(iset) : null, burst); loadImages(); }
   if (v === "wake") { writeHash("wake", wfilter === "all" ? null : wfilter); loadWake(); }
+  if (v === "calibration") { writeHash("calibration"); loadCalib(); }
 }
 
 // ---------------------------------------------------------------- sounds (LeLab's cues)
@@ -2290,6 +2325,59 @@ async function moveClips(list, to) {
     wpicked.clear(); await loadWake();
   } catch (e) { toast("Clips not moved", e.message, true); }
 }
+
+// ---------------------------------------------------------------- calibration (calibration.py)
+let C = null, calLoaded = 0;
+const cm = m => (m * 100).toFixed(1) + " cm";
+async function loadCalib() {
+  calLoaded = Date.now();
+  try { C = await get("/api/lab/calibration"); } catch (e) { toast("Could not read the calibration", e.message, true); return; }
+  renderCalib();
+}
+function renderCalibLive() {
+  const rest = ["IDLE", "SAFE_STOP"].includes(S.state);
+  $("cal-save").disabled = $("cal-look").disabled = !rest;
+  $("cal-note").textContent = rest ? "" : `Measuring needs Idle or Safe Stop (now ${S.state.replace("_", " ")})`;
+}
+function renderCalib() {
+  if (!C) return;
+  const k = C, s = k.saved;
+  $(`cal-base-saved`).innerHTML = `Saved: offset <b>${cm(s.offset_m)}</b>, size <b>${s.size_m.toFixed(4)}</b> m` +
+    (s.calibrated ? " · <b>calibrated</b>, Carry uses it" : " · <b>not calibrated</b>: Carry stops before it pours");
+  $(`cal-base-fit`).innerHTML = k.fit
+    ? `Fit over ${k.fit.n} pairs: offset <b>${cm(k.fit.offset_m)}</b>, size <b>${k.fit.size_m.toFixed(4)}</b> m, off by ${cm(k.fit.rms_m)} on average`
+    : esc(k.why);
+  $(`cal-base-use`).disabled = !k.fit;
+  $(`cal-base-use`).onclick = async () => {
+    try { C = await post("/api/lab/calibration/apply", {}); calLoaded = Date.now(); renderCalib(); toast("Calibration saved", `base camera: offset ${cm(C.fit.offset_m)}, size ${C.fit.size_m.toFixed(4)} m`); }
+    catch (e) { toast("Not saved", e.message, true); }
+  };
+  $(`cal-base-rows`).innerHTML = k.pairs.length
+    ? `<tr><td class="dim">Distance</td><td class="dim">Width</td><td class="dim">Saved numbers are off by</td><td></td></tr>` +
+      k.pairs.slice().sort((a, b) => a.reach_m - b.reach_m).map(p =>
+        `<tr><td class="tnum">${cm(p.reach_m)}</td><td class="tnum">${p.width.toFixed(3)}</td>` +
+        `<td class="tnum">${p.off_m >= 0 ? "+" : "−"}${cm(Math.abs(p.off_m))}</td>` +
+        `<td><button class="btn icon sm danger" data-i="${p.i}" aria-label="Delete this pair" title="Delete this pair"><svg class="i s"><use href="#i-trash"/></svg></button></td></tr>`).join("")
+    : `<tr><td class="dim">No pairs yet</td></tr>`;
+  $(`cal-base-rows`).querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
+    try { C = await post("/api/lab/calibration/delete", {i: Number(b.dataset.i)}); calLoaded = Date.now(); renderCalib(); }
+    catch (e) { toast("Not deleted", e.message, true); }
+  });
+}
+async function measureBase(save) {
+  const text = $("cal-reach").value.trim(), reach = Number(text) / 100;
+  if (save && !(reach > 0.05 && reach < 0.8)) { toast("Type the distance first", "In centimetres, from the pan axis to the cup's centre (5 to 80).", true); return; }
+  $("cal-save").disabled = $("cal-look").disabled = true;
+  $("cal-last").textContent = "Looking…";
+  try {
+    const r = save ? await post("/api/base_distance", {reach_m: reach}) : await get("/api/base_distance");
+    $("cal-last").textContent = `Cup ${(r.width * 100).toFixed(1)}% of the picture wide` +
+      (r.reach_m == null ? "" : `: the saved numbers make it ${cm(r.reach_m)}`) + (save ? ` · saved as ${cm(r.recorded)}` : "");
+    if (save) await loadCalib();
+  } catch (e) { $("cal-last").textContent = ""; toast("Not measured", e.message, true); }
+}
+$("cal-save").onclick = () => measureBase(true);
+$("cal-look").onclick = () => measureBase(false);
 
 // ---------------------------------------------------------------- an address typed or pasted by hand
 window.addEventListener("hashchange", () => {

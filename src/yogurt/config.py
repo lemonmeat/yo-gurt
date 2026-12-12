@@ -7,6 +7,7 @@ import yaml
 
 ROOT = Path(os.environ.get("YOGURT_ROOT", Path(__file__).resolve().parents[2]))
 POSES_FILE = ROOT / "config" / "poses.yaml"
+CALIBRATION_FILE = ROOT / "config" / "calibration.yaml"
 POSES_HEADER = (
     "# Taught arm poses, in LeRobot degrees (gripper: 0 closed .. 100 open).\n"
     "# Re-teach any of them from the Arm panel of the UI; that rewrites this file.\n"
@@ -49,6 +50,8 @@ def load(machine: str, extra: list[str] | tuple[str, ...] = ()) -> Cfg:
         raise SystemExit(f"No {hardware}. Known machines: {', '.join(known)}")
     cfg = yaml.safe_load((ROOT / "config" / "robot.yaml").read_text())
     _merge(cfg, yaml.safe_load(hardware.read_text()))
+    if CALIBRATION_FILE.exists():   # what the Lab's Calibration tab fitted: over robot.yaml, under the overlays
+        _merge(cfg, yaml.safe_load(CALIBRATION_FILE.read_text()) or {})
     for overlay in extra:
         file = path(overlay)
         if not file.exists():

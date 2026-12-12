@@ -29,20 +29,25 @@ import time
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+import cv2
 import numpy as np
 
-from . import audio, config, dart, infer, kinematics, lab, vision
+from . import audio, basedist, config, dart, infer, kinematics, lab, pourflow, vision
 from .arm import BODY, Arm, ArmError
 from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .cupmap import CupMap
-from .grasp import HeldRule, Look, Start, progress, servo_step, white_fraction
+from .grasp import HeldRule, white_fraction
 from .parse import Command, Layout, Plan, amounts, models_for, parse_command, parse_layout, plan_recipe
 from .talk import Talker, addressed
 
 log = logging.getLogger("yogurt.fsm")
 LENS_FILE = "models/wrist_lens.json"                  # the wrist camera's lens, measured (vision.Lens)
 LENS_SAMPLES = "models/wrist_lens_samples.jsonl"      # every picture it was measured from: (u, true bearing)
+
+
+def reach_words(reach: float | None) -> str:
+    return "distance not measured" if reach is None else f"{reach * 100:.0f} cm out"
 
 
 def central(found: list, width: int) -> list:
@@ -56,8 +61,7 @@ def policy_name(folder: str) -> str:
     return name.removesuffix("/pretrained_model") or name
 
 
-HYBRID = "hybrid:"   # the grasp picker's id for a policy folder used in the hybrid grasp: "hybrid:" + folder
-SCRIPTED = {"scripted": "the scripted grasp", "scripted-cup": "the scripted cup grasp (straight in)"}   # no model
+SCRIPTED = {"scripted-cup": "the scripted cup grasp (straight in)"}   # no model
 
 STATES = ["IDLE", "LISTEN", "PARSE", "ASK", "SURVEY", "CHECK", "GRASP", "VERIFY", "CARRY", "POUR", "PUT_BACK",
           "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP", "KILLED"]
@@ -65,6 +69,10 @@ SESSION_STATES = ("CHECK", "GRASP", "SAFE_STOP")  # a recording session survives
 # States that use faces, in which the wrist camera looks for them too (Check, Grasp, Verify: it watches the cup).
 WRIST_FACE_STATES = ("IDLE", "LISTEN", "PARSE", "ASK", "HANDOFF")
 YOGURT_LABELS = ["yogurt", "cup", "bowl"]  # "yogurt" from our fine-tuned detector, the others from COCO
+
+
+class CupNotHeld(Exception):
+    """Carry found the jaws empty once up at carry height (Brain._cup_still_held)."""
 
 
 @dataclass
@@ -96,6 +104,9 @@ class Scene:
     layout: Layout | None = None        # what was said about which cup holds what
     pans: list[float] = field(default_factory=list)   # where each cup stands, left to right (Survey)
     cups: list[str] = field(default_factory=list)     # what each holds, left to right (layout placed on pans)
+    base_reaches: dict[int, float] = field(default_factory=dict)   # how far out a cup stands, by the base camera
+                                                                   # (Carry measures the target cup): cup -> m
+    base_pans: dict[int, float] = field(default_factory=dict)      # and its pan, by the base camera: cup -> degrees
 
 
 @dataclass
@@ -152,6 +163,7 @@ class Brain:
         self.request = Request()
         self.scene = Scene()
         self.view: dict = {}
+        self.base_seen: dict | None = None   # the base camera's last distance measurement, for its video overlay
         self.signals: dict = {}
         self.models: dict = {}          # name -> "ready" | "missing ..." | "error ..."
         self._task: asyncio.Future | None = None
@@ -223,7 +235,7 @@ class Brain:
             if model is not None and model.gripper_box != dict(self.cfg.gripper_box):
                 trained_on = model.gripper_box or "the whole picture"
                 self.models[name] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
-        if self.cfg.grasp.mode in ("act", "hybrid"):
+        if self.cfg.grasp.mode == "act":
             self.policy = None   # let the old policy go before the new one is loaded: the Pi has little memory
             self.policy = attempt("act_grasp", grasp_policy)
             if self.policy is not None:
@@ -232,8 +244,7 @@ class Brain:
             self.policy = None
             self.models["act_grasp"] = f"not loaded: grasp.mode is {self.cfg.grasp.mode} (no model needed)"
         else:
-            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted, scripted-cup or "
-                             "hybrid")
+            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act or scripted-cup")
         self.pour_policy = None
         if self.cfg.pour.mode == "act":
             self.pour_policy = attempt("act_pour", pour_policy)
@@ -353,13 +364,11 @@ class Brain:
             self.switching_detector = False
 
     def _policy_status(self, folder: str) -> str:
-        hybrid = ", then the scripted grasp (hybrid)" if self.cfg.grasp.mode == "hybrid" else ""
-        return f"ready: {policy_name(folder)}{hybrid}"
+        return f"ready: {policy_name(folder)}"
 
     def grasp_policies(self) -> dict:
-        """The grasp choices for the UI: every ACT policy folder under models/ (one with LeRobot's config.json of
-        type act), on its own and followed by the scripted grasp (hybrid), plus the scripted grasp; and which one is
-        in use."""
+        """The grasp choices for the UI: the scripted cup grasp and every ACT policy folder under models/ (one with
+        LeRobot's config.json of type act); and which one is in use."""
         found = []
         for file in sorted(config.path("models").rglob("config.json")):
             try:
@@ -372,14 +381,10 @@ class Brain:
             cameras = [k.rsplit(".", 1)[-1] for k, v in spec.get("input_features", {}).items()
                        if v.get("type") == "VISUAL"]
             found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
-        hybrids = [{**p, "id": HYBRID + p["id"], "name": f"{p['name']}, then the scripted grasp"} for p in found]
         mode = self.cfg.grasp.mode
-        current = (mode if mode in SCRIPTED
-                   else ("hybrid:" if mode == "hybrid" else "")
-                   + str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
-        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]},
-                             {"id": "scripted-cup", "name": "Scripted cup (straight in, no model)",
-                              "cameras": ["wrist"]}, *found, *hybrids],
+        current = mode if mode in SCRIPTED else str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT))
+        return {"policies": [{"id": "scripted-cup", "name": "Scripted cup (straight in, no model)",
+                              "cameras": ["wrist"]}, *found],
                 "current": current, "switching": self.switching_policy}
 
     def verify_modes(self) -> dict:
@@ -407,8 +412,7 @@ class Brain:
         self.say(f"verify is now the {'scripted check' if choice == 'scripted' else 'trained model'}")
 
     def use_grasp_policy(self, choice: str) -> None:
-        """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), or
-        "scripted" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
+        """Grasp with this policy folder or "scripted-cup" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
         from a thread. Only in Idle or Safe Stop, never mid-grasp."""
         if self.state not in ("IDLE", "SAFE_STOP"):
             raise RuntimeError("choose the grasp model in Idle or Safe Stop")
@@ -424,13 +428,12 @@ class Brain:
                 self.policy = None
                 self.models["act_grasp"] = f"not loaded: grasp.mode is {choice} (no model needed)"
             else:
-                hybrid = choice.startswith(HYBRID)
-                folder = choice.removeprefix(HYBRID)
-                same = (self.policy is not None and self.cfg.grasp.mode in ("act", "hybrid")
+                folder = choice
+                same = (self.policy is not None and self.cfg.grasp.mode == "act"
                         and config.path(folder) == config.path(self.cfg.models.act_grasp))
-                self.cfg.grasp["mode"] = "hybrid" if hybrid else "act"
+                self.cfg.grasp["mode"] = "act"
                 self.cfg.models["act_grasp"] = folder
-                if not same:   # the same policy on its own or after the approach: no reload
+                if not same:   # the policy already loaded: no reload
                     self.models["act_grasp"] = f"loading {policy_name(folder)}…"
                     from .grasp import GraspPolicy
                     self.policy = None
@@ -442,9 +445,7 @@ class Brain:
                         self.models["act_grasp"] = f"error loading {policy_name(folder)}: {e}"
                         raise
                 self.models["act_grasp"] = self._policy_status(folder)
-            self.say("grasp model is now " + (SCRIPTED[choice] if choice in SCRIPTED else
-                                              f"{policy_name(choice.removeprefix(HYBRID))}, then the scripted grasp"
-                                              if choice.startswith(HYBRID) else policy_name(choice)))
+            self.say("grasp model is now " + (SCRIPTED.get(choice) or policy_name(choice)))
         finally:
             self.switching_policy = False
 
@@ -471,8 +472,10 @@ class Brain:
                     role = "poured"
                 elif what != "target" and what not in {i for i, _, _ in plan.pours}:
                     role = "unused"
+            reach = scene.base_reaches.get(k)
             tags.append({"k": k, "pan": round(pan, 1), "what": what, "role": role, "guessed": guessed,
-                         "where": where_words(k, len(scene.pans))})
+                         "where": where_words(k, len(scene.pans)),
+                         "reach_cm": None if reach is None else round(reach * 100, 1)})
         return tags
 
     def camera_like_survey(self) -> bool:
@@ -998,16 +1001,14 @@ class Brain:
             return "ASK"
         self.detail = "Raising the wrist camera to look over the table."
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
-        if self.detector is None:
-            pans = await self._cups_by_hand()
-        else:
-            pans = await self._sweep_for_cups()
+        found = await (self._cups_by_hand() if self.detector is None else self._sweep_for_cups())
         # Left to right as the layout means it: a larger pan (x pan_sign) is further right as the robot sees it.
         side = cfg.pan_sign * (1 if c.left_is == "robot" else -1)
-        self.scene.pans = sorted(pans, key=lambda pan: side * pan)
+        self.scene.pans = sorted(found, key=lambda pan: side * pan)
+        self.scene.base_reaches, self.scene.base_pans = {}, {}
         count = len(self.scene.pans)
-        self.say(f"{count} cup(s) on the table, left to right at pan "
-                 + ", ".join(f"{pan:+.0f}°" for pan in self.scene.pans))
+        self.say(f"{count} cup(s) on the table, left to right at "
+                 + ", ".join(f"pan {pan:+.0f}°" for pan in self.scene.pans))
         if count == 0:
             return self._give_up("saw no cups on the table")
         cups = self.scene.layout.cups(count)
@@ -1037,8 +1038,9 @@ class Brain:
         return "CHECK"
 
     async def _sweep_for_cups(self) -> list[float]:
-        """Sweep the whole pan range once and return where each cup stands (pan that centres it). Only detections
-        near the picture's centre count: there the bearing is right; the wide lens bends it towards the edges."""
+        """Sweep the whole pan range once and return where each cup stands: the pan that centres it. Detections
+        near the picture's centre count most: there the bearing is right; the wide lens bends it towards the
+        edges."""
         cfg, c = self.cfg.check, self.cfg.cups
         low, high = (self.arm.clamp({"shoulder_pan": p})["shoulder_pan"] for p in (cfg.pan_min_deg, cfg.pan_max_deg))
         start = self.arm.pos["shoulder_pan"]
@@ -1086,10 +1088,10 @@ class Brain:
                      + ", ".join(f"{cup.pan:+.0f}°" for cup in once))
         return [cup.pan for cup in kept]
 
-    def _survey_sightings(self, found: list) -> list[tuple[float, float, float | None]]:
+    def _survey_sightings(self, found: list) -> list[tuple[float, float]]:
         """Survey's sightings in the last _detect: (the pan that would centre the cup, its bearing from the picture's
-        centre, how far out it stands or None) for every box up to cups.survey_view_deg out and not cut off by the
-        picture's side (a cut-off cup's box is not centred on the cup)."""
+        centre) for every box up to cups.survey_view_deg out and not cut off by the picture's side (a cut-off cup's
+        box is not centred on the cup)."""
         c, width = self.cfg.cups, self.view.get("width")
         if not found or not width:
             return []
@@ -1099,7 +1101,7 @@ class Brain:
                 continue
             bearing = self.wrist_lens.bearing(d.centre[0], width)
             if abs(bearing) <= c.survey_view_deg:
-                out.append((pan + self.cfg.check.pan_sign * bearing, bearing, None))
+                out.append((pan + self.cfg.check.pan_sign * bearing, bearing))
         return out
 
     async def _cups_by_hand(self) -> list[float]:
@@ -1168,7 +1170,7 @@ class Brain:
             if pose is not None and all(self.arm.limits[j][0] <= v <= self.arm.limits[j][1] for j, v in pose.items()):
                 self.detail = "Lifting the jaws clear of the table first."
                 try:   # stretched out, the arm sags a few degrees short of a lift: up is up enough
-                    await self.arm.goto(pose, close_enough_deg=self.cfg.grasp.script.lift_short_ok_deg)
+                    await self.arm.goto(pose, close_enough_deg=self.cfg.grasp.lift_short_ok_deg)
                 except ArmError as e:   # stretched out, the shoulder sags a few degrees short: up is up enough
                     if "did not reach its target" not in str(e):
                         raise
@@ -1407,14 +1409,13 @@ class Brain:
         ap, cfg = self.autopilot, self.cfg.grasp
         if not ap.enabled or self.session.open or (cfg.mode not in SCRIPTED and self.policy is None):
             return await self._grasp_inner()
-        name = (cfg.mode if cfg.mode in SCRIPTED else ("hybrid+" if cfg.mode == "hybrid" else "")
-                + policy_name(self.cfg.models.act_grasp))
+        name = cfg.mode if cfg.mode in SCRIPTED else policy_name(self.cfg.models.act_grasp)
         self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
         self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
         self._held_rule_fired = False
         if (first := self.wrist.read()) is not None:
             rec.survey(first)
-        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in (*SCRIPTED, "hybrid") else None
+        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in SCRIPTED else None
         try:
             following = await self._grasp_inner()
         except BaseException as e:
@@ -1432,8 +1433,7 @@ class Brain:
         return following
 
     async def _record_steps(self, rec: AttemptRecorder) -> None:
-        """The scripted grasp has no control steps of its own: sample it at grasp.fps (in a hybrid grasp, once the
-        ACT policy, which records its own steps, has handed over)."""
+        """The scripted cup grasp has no control steps of its own: sample it at grasp.fps."""
         period = 1.0 / self.cfg.grasp.fps
         while True:
             if not self._act_driving and (frame := self.wrist.read()) is not None:
@@ -1498,8 +1498,6 @@ class Brain:
                 return await self._demonstrate()
             finally:
                 self.session.discard()  # never keep half an episode when the state is interrupted
-        if cfg.mode == "scripted":
-            return await self._scripted_grasp()
         if cfg.mode == "scripted-cup":
             return await self._cup_grasp()
         if self.policy is None:
@@ -1511,29 +1509,22 @@ class Brain:
         survey = self.wrist.read()   # the frame Check ended on: a two-camera policy keeps it as its survey picture
         if survey is None:
             raise RuntimeError("no wrist camera picture at the start of the grasp")
-        if cfg.mode == "hybrid":
-            return await self._hybrid_grasp(survey)
         return await self._act_grasp(survey, cfg.duration_s)
 
-    async def _act_grasp(self, survey: np.ndarray, duration_s: float, handoff: asyncio.Event | None = None) -> str:
+    async def _act_grasp(self, survey: np.ndarray, duration_s: float) -> str:
         """Run the ACT policy for up to duration_s, or until the gripper holds the cube (HeldRule) or the operator
-        presses Grasp done: "VERIFY". In a hybrid grasp (handoff given) also until handoff is set, and running out
-        of time hands over too: "handoff"."""
+        presses Grasp done: "VERIFY"."""
         self.policy.reset(survey, self.arm.pos["shoulder_pan"])
         if self.policy.relative_pan:
             self.say(f"ACT policy sees the pan relative to the start: {self.arm.pos['shoulder_pan']:.0f}° here is its "
                      f"{self.policy.pan_reference:.0f}°")
         held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
         period, started = 1.0 / self.cfg.grasp.fps, time.monotonic()
-        doing = "grasping" if handoff is None else "reaching for the cube (then the scripted grasp)"
-        outcome = "VERIFY" if handoff is None else "handoff"
+        outcome = "VERIFY"
         self._act_driving = True
         try:
             while (elapsed := time.monotonic() - started) < duration_s:
                 if self.take("grasped"):
-                    outcome = "VERIFY"
-                    break
-                if handoff is not None and handoff.is_set():
                     break
                 tick = time.monotonic()
                 frame = self.wrist.read()
@@ -1551,7 +1542,7 @@ class Brain:
                              f"closing): grasp done after {elapsed:.1f} s")
                     outcome = "VERIFY"
                     break
-                self.detail = (f"ACT policy is {doing} (attempt {self.request.attempts}, "
+                self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
                                f"{elapsed:.0f}/{duration_s} s, chunk {self.policy.replans} runs "
                                f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
                 await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
@@ -1559,74 +1550,6 @@ class Brain:
             self._act_driving = False
         self.arm.hold()
         return outcome
-
-    async def _hybrid_grasp(self, survey: np.ndarray) -> str:
-        """Grasp with grasp.mode: hybrid. The ACT policy reaches for the cube from the survey pose, as in its
-        demonstrations, while the detector watches the cube; once it has grown grasp.hybrid.handoff_at of the way
-        to its grasp size (or went behind the jaws, or the policy's grasp.hybrid.duration_s are up), the scripted
-        grasp lines it up between the jaws, closes and lifts. If the policy grasps it on its own: Verify.
-        survey: the frame Check ended on, which a two-camera policy takes as its survey picture."""
-        h = self.cfg.grasp.hybrid
-        watch = {"last": None, "grown": 0.0, "why": ""}
-        handoff = asyncio.Event()
-        watcher = asyncio.ensure_future(self._watch_for_handoff(h.handoff_at, watch, handoff))
-        try:
-            outcome = await self._act_grasp(survey, h.duration_s, handoff)
-        finally:
-            watcher.cancel()
-        if outcome != "handoff":
-            return outcome
-        why = watch["why"] or (f"the ACT policy's {h.duration_s} s are up with the cube {watch['grown'] * 100:.0f}% "
-                               "of the way to its grasp size")
-        reach, height, pitch = kinematics.plane(self.arm.pos)
-        self.say(f"{why} (gripper {reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down) - handing "
-                 "over to the scripted grasp")
-        return await self._scripted_grasp(last=watch["last"], phase="Scripted grasp after ACT")
-
-    async def _watch_for_handoff(self, handoff_at: float, watch: dict, handoff: asyncio.Event) -> None:
-        """While the ACT policy drives: follow the cube in the wrist picture (watch["last"], watch["grown"]) and set
-        handoff once it has grown handoff_at of the way to its grasp size, or was lost behind the jaws."""
-        s, start, misses = self.cfg.grasp.script, None, 0
-        while True:
-            look = await self._look(watch["last"])
-            if look is None:
-                misses += 1
-                last = watch["last"]
-                if misses >= 4 and last is not None and last.y + last.size / 2 >= s.jaws_y:
-                    watch["why"] = (f"the cube went behind the jaws (its box reached "
-                                    f"{(last.y + last.size / 2) * 100:.0f}% down the picture)")
-                    handoff.set()
-                    return
-                await asyncio.sleep(0.03)   # no new picture yet, or nothing in it
-                continue
-            misses, watch["last"] = 0, look
-            start = start or Start(look, *kinematics.plane(self.arm.pos)[1:])
-            watch["grown"] = grown = progress(look, start, self.cfg.grasp.script.target)
-            if grown >= handoff_at:
-                watch["why"] = f"the cube has grown {grown * 100:.0f}% of the way to its grasp size"
-                handoff.set()
-                return
-
-    async def _look(self, last: Look | None = None) -> Look | None:
-        """The cube in the newest wrist frame, as fractions of the picture, or None if it is not seen. A new cube
-        must score check.confidence; the one the approach already follows (last) only grasp.script.track_confidence,
-        if it is within track_jump of where it was: as the jaws come in front of it, the detector's score falls
-        while its box stays right."""
-        s = self.cfg.grasp.script
-        found = await self._detect(None if last is None else s.track_confidence)
-        if not found:
-            return None
-        width, height = self.view["width"], self.view["height"]
-        seen = [(d, Look((d.box[0] + d.box[2]) / 2 / width, (d.box[1] + d.box[3]) / 2 / height,
-                         (d.box[3] - d.box[1]) / height)) for d in found]
-        if last is not None:   # the nearest to where it was, if near enough
-            seen = sorted((p for p in seen if np.hypot(p[1].x - last.x, p[1].y - last.y) <= s.track_jump),
-                          key=lambda p: np.hypot(p[1].x - last.x, p[1].y - last.y))
-        else:                  # a new one: the one Check centred, nearest the centre line (other cups stand by it)
-            seen = sorted(seen, key=lambda p: abs(p[1].x - 0.5))
-        if not seen:
-            return None
-        return seen[0][1]
 
     async def _step_to(self, pose: dict[str, float], speed: float) -> None:
         """A small steering move: like Arm.goto, but ending a little short (the arm sagging under its own weight)
@@ -1641,61 +1564,6 @@ class Brain:
             if all(abs(self.arm.pos[j] - self.arm.target[j]) < self.cfg.arm.tolerance_deg for j in pose):
                 return
 
-    async def _scripted_grasp(self, last: Look | None = None, phase: str = "Scripted grasp") -> str:
-        """Grasp with no learned model (grasp.mode: scripted, or after the ACT policy in a hybrid grasp): the
-        approach (_approach), then close and lift. last: where the cube was last seen, to go on following it."""
-        s = self.cfg.grasp.script
-        self.view["target"] = (s.target.x, s.target.y, s.target.size)
-        outcome = await self._approach(last, phase)
-        if outcome not in ("close", "operator"):
-            return outcome
-        return await self._close_and_lift(by_operator=outcome == "operator")
-
-    async def _approach(self, last: Look | None = None, phase: str = "Scripted grasp") -> str:
-        """The scripted approach. Starting where the arm is (Check's survey pose with the cube centred, or wherever
-        the ACT policy brought it), open the gripper, then look and make one small move at a time
-        (grasp.servo_step) until the cube sits in the wrist picture where it sits between the jaws
-        (grasp.script.target). Returns "close" then, "operator" if the operator pressed Grasp done, or the next
-        state if it has to give up. last: where the cube was last seen (by the ACT phase of a hybrid grasp)."""
-        s, attempt = self.cfg.grasp.script, self.request.attempts
-        await self.arm.goto({"gripper": s.open_pct})
-        start, misses, grown = None, 0, 0.0
-        self.view["jaws_y"] = s.jaws_y
-        for step in range(1, s.max_steps + 1):
-            if self.take("grasped"):
-                self.say("operator says the gripper is around the cube")
-                return "operator"
-            await asyncio.sleep(s.settle_s)  # let the arm and the picture settle after the last move
-            look = await self._look(last)
-            if look is None:
-                misses += 1
-                if misses < 4:
-                    continue
-                # Vanished right by the jaws (gone behind them, or grown most of the way): most likely between them.
-                behind = last is not None and last.y + last.size / 2 >= s.jaws_y
-                if behind or grown >= s.fine_after:
-                    where = (f"its box reached {(last.y + last.size / 2) * 100:.0f}% down the picture, behind the jaws"
-                             if behind else f"{grown * 100:.0f}% of the way in")
-                    self.say(f"lost sight of the cube ({where}) - it is probably between the jaws: closing")
-                    return "close"
-                self.say("lost sight of the cube on the way in - looking for it again")
-                return "CHECK"
-            misses, last = 0, look
-            start = start or Start(look, *kinematics.plane(self.arm.pos)[1:])
-            grown = progress(look, start, s.target)
-            try:
-                pose, why = servo_step(self.arm.pos, look, start, s, self.cfg.check.pan_sign,
-                                       self.cfg.cameras.wrist.hfov_deg)
-            except ValueError as e:
-                return self._give_up(f"{e} - move the cube closer")
-            self.detail = f"{phase} (attempt {attempt}), step {step} of at most {s.max_steps}: {why}."
-            if pose is None:
-                self.say(f"{why} after {step} step(s) - closing the gripper")
-                return "close"
-            await self._step_to(pose, s.speed_dps)
-        self.say(f"the cube was not between the jaws after {s.max_steps} steps - looking for it again")
-        return "CHECK"
-
     async def _cup_grasp(self) -> str:
         """Grasp with grasp.mode: scripted-cup (grasp.cup). From the pose Check left the arm in (the cup centred on the
         wrist camera's line): go to the "grasp" pose (Teach / test) with the base turned grasp.cup.pan_offset_deg from
@@ -1704,8 +1572,6 @@ class Brain:
         that pose's height and gripper angle until the bottom-right of the picture is white, then close and lift.
         Hands back to Check if the cup was not reached."""
         c = self.cfg.grasp.cup
-        self.view.pop("target", None)   # the cube approach's overlays are not this one's
-        self.view.pop("jaws_y", None)
         start = self.pose("grasp", pan=self.arm.pos["shoulder_pan"] + c.pan_offset_deg)
         start.pop("wrist_roll")   # whatever it is now (survey's, kept by Check)
         # The shoulder first, back (with the turn and the jaws opening), then the elbow and wrist together, then the
@@ -1723,7 +1589,7 @@ class Brain:
         outcome = await self._cup_advance(c, start)
         if outcome == "back":
             return await self._cup_retreat("the cup was not reached going straight in")
-        return await self._close_and_lift(by_operator=True, push_m=c.final_push_m)
+        return await self._close_and_lift(c.final_push_m)
 
     async def _cup_advance(self, c, start: dict[str, float]) -> str:
         """Move the jaw tips straight in from `start`: reach grows at c.speed_mps while height and gripper angle stay
@@ -1806,45 +1672,34 @@ class Brain:
             return "CHECK"
         return self._give_up(why)
 
-    async def _close_and_lift(self, by_operator: bool, push_m: float | None = None) -> str:
-        """The end of the scripted grasp: push the open jaws on around the cube, close them, lift. push_m: how far to
-        push them on (default: grasp.script.final_push_m when the operator or a sensor says they are around it)."""
-        s = self.cfg.grasp.script
+    async def _close_and_lift(self, push_m: float) -> str:
+        """The end of the cup grasp: push the open jaws push_m further along the gripper, close them, lift the cup
+        grasp.lift_m."""
+        g = self.cfg.grasp
         reach, height, pitch = kinematics.plane(self.arm.pos)
-        down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
-        # ... and, when the camera lined the cube up, at least down to the height demonstrations close at (5-7 cm): at
-        # a shallow angle the cube can sit in the picture where it sits between the jaws while the jaws are still
-        # well above it. Not when the operator said the jaws are around it: they may be pressed with the arm still
-        # in the survey pose, 23 cm up, and that would lunge 30 cm forward and down onto the table.
-        close_h = getattr(s, "close_height_m", 0.062)
-        if push_m is not None:
-            push = push_m
-        elif by_operator:
-            push = s.final_push_m
-        else:
-            push = max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
-        pushed = kinematics.solve(self.arm.pos, reach + push * np.cos(down),
-                                  max(s.min_height_m, height - push * np.sin(down)), pitch)
-        if pushed is not None and push > 0:
-            self.detail = f"Pushing the open jaws {push * 100:.1f} cm further, around the cube."
-            await self._step_to(pushed, s.speed_dps / 2)
-        self.detail = "Closing the gripper on the cube."
-        await self.arm.goto({"gripper": s.squeeze_pct})
-        self._watch_gripper(s.squeeze_pct)
-        await asyncio.sleep(s.squeeze_s)
+        down = np.radians(pitch)
+        pushed = kinematics.solve(self.arm.pos, reach + push_m * np.cos(down),
+                                  max(g.cup.min_tip_m, height - push_m * np.sin(down)), pitch)
+        if pushed is not None and push_m > 0:
+            self.detail = f"Pushing the open jaws {push_m * 100:.1f} cm further, around the cup."
+            await self._step_to(pushed, g.lift_speed_dps / 2)
+        self.detail = "Closing the gripper on the cup."
+        await self.arm.goto({"gripper": g.squeeze_pct})
+        self._watch_gripper(g.squeeze_pct)
+        await asyncio.sleep(g.squeeze_s)
         reach, height, pitch = kinematics.plane(self.arm.pos)
-        if (lifted := kinematics.solve(self.arm.pos, reach, height + s.lift_m, pitch)) is not None:
-            self.detail = f"Lifting the cube {s.lift_m * 100:.0f} cm."
+        if (lifted := kinematics.solve(self.arm.pos, reach, height + g.lift_m, pitch)) is not None:
+            self.detail = f"Lifting the cup {g.lift_m * 100:.0f} cm."
             try:
-                await self.arm.goto(lifted, s.speed_dps)
+                await self.arm.goto(lifted, g.lift_speed_dps)
             except ArmError as e:
                 # Stretched out, the shoulder and elbow sag 3-4° short of a lift (as in every "did not reach its
                 # target" in the logs: shoulder_lift +3.0..4.1°, elbow_flex +2.2..2.8°), just past the arm's 3°
                 # tolerance: up is up enough for Verify to look. Much further off is something else: stop.
                 off = max(abs(self.arm.pos[j] - lifted[j]) for j in lifted if j != "gripper")
-                if "did not reach its target" not in str(e) or off > s.lift_short_ok_deg:
+                if "did not reach its target" not in str(e) or off > g.lift_short_ok_deg:
                     raise
-                self.say(f"lifting the cube fell a little short ({e}) - going on")
+                self.say(f"lifting the cup fell a little short ({e}) - going on")
         self.arm.hold()
         return "VERIFY"
 
@@ -2143,8 +1998,8 @@ class Brain:
             request.grasp_pose = dict(self.arm.pos)
         reach, height, _ = kinematics.plane(self.arm.pos)
         grasped_at = kinematics.plane(request.grasp_pose)[1] if request.grasp_pose else height
-        if height < grasped_at + self.cfg.grasp.script.lift_m / 2:
-            lifted = self._level_pose(reach, grasped_at + self.cfg.grasp.script.lift_m, height)
+        if height < grasped_at + self.cfg.grasp.lift_m / 2:
+            lifted = self._level_pose(reach, grasped_at + self.cfg.grasp.lift_m, height)
             if lifted is not None:
                 self.detail = "Lifting the cup a little, level."
                 await self.arm.goto(lifted, self.cfg.arm.carry_speed_dps)
@@ -2181,19 +2036,27 @@ class Brain:
         return None
 
     async def _move_cup(self, pan: float, reach: float, height: float, doing: str, final: dict | None = None,
-                        slack: float = 0.0) -> None:
+                        turned=None, slack: float = 0.0, lifted=None) -> None:
         """Carry the held cup, level, to (pan, reach, height): up to the carrying height where it is, round, across,
         then down (to `final`'s shoulder_lift and elbow_flex if given: a pose known to fit, such as where the cup was
-        grasped). Up first so it never sweeps through the other cups. slack: if the cup cannot be held level at
-        `height` this far out, it goes as high as it can, at most this far below it (else ArmError)."""
+        grasped). Up first so it never sweeps through the other cups. turned: awaited once round, with the arm
+        still; it returns (pan, reach) to go on to instead (Carry measures the target cup there). slack: if the cup
+        cannot be held level at `height` this far out, it goes as high as it can, at most this far below it.
+        lifted: awaited once up at the carrying height, before turning (Carry checks the cup is in the jaws)."""
         speed = self.cfg.arm.carry_speed_dps
         here_reach, here_height, _ = kinematics.plane(self.arm.pos)
         high = max(self.cfg.pour.carry_height_m, height)
-        for step, place in (("up", (here_reach, max(here_height, high), here_height)), ("round", None),
-                            ("across", (reach, high, height - slack)), ("down", (reach, height, height - slack))):
+        for step in ("up", "round", "across", "down"):
+            # Worked out at each step, not before: turned() (in "round") changes the reach the last two go to.
+            place = {"up": (here_reach, max(here_height, high), here_height), "round": None,
+                     "across": (reach, high, height - slack), "down": (reach, height, height - slack)}[step]
             self.detail = f"{doing}: {step}."
             if place is None:
                 await self.arm.goto({"shoulder_pan": pan}, speed)
+                if turned is not None:
+                    pan, reach = await turned()
+                    if abs(pan - self.arm.pos["shoulder_pan"]) > 0.5:   # the lip's offset, for the measured distance
+                        await self.arm.goto({"shoulder_pan": pan}, speed)
                 continue
             if step == "down" and final is not None:
                 await self.arm.goto({j: final[j] for j in ("shoulder_lift", "elbow_flex")}, speed)
@@ -2207,6 +2070,8 @@ class Brain:
                 self.say(f"{reach * 100:.0f} cm out the cup can only be held level {got * 100:.1f} cm up, "
                          f"not {height * 100:.1f}")
             await self.arm.goto(pose, speed)
+            if step == "up" and lifted is not None:
+                await lifted()
 
     async def _back_off(self) -> None:
         """Let go of the cup: draw the open jaws back along the gripper, clear of it, then lift."""
@@ -2226,27 +2091,140 @@ class Brain:
         await self._lift_clear()
 
     async def _carry(self) -> str:
-        """Carry the ingredient cup, level, over the target cup."""
+        """Carry the ingredient cup, level, over the target cup: its pouring lip over the target cup's centre.
+
+        Where the target cup is comes from the base camera alone (basedist.py): the arm turns to where Survey put it,
+        so the base camera, which turns with the arm, looks straight at it; its width there says how far out it
+        stands and its place in the picture its pan. Measured once per drink. Not calibrated, or not seen: Safe
+        Stop, holding the cup (it is never poured where the target cup is only guessed to be)."""
         request, p = self.request, self.cfg.pour
         what, level, _ = request.plan.pours[request.step]
         if what in request.done:
             self.say(f"the {what} has already been poured - putting it back")
             return "PUT_BACK"
-        reach = p.reach_m or (kinematics.plane(request.grasp_pose)[0] if request.grasp_pose
-                              else kinematics.plane(self.arm.pos)[0])
-        reach += p.centre_ahead_m   # the cup's centre, not the point between the jaw tips it was grasped at
-        # The pour policy learnt its moves from right over the target cup, where its takes start (pan 0 in them).
-        pan = self.scene.pans[request.plan.target] + (p.pan_offset_deg if self.pour_policy is None else 0.0)
+        target = request.plan.target
+        survey_pan = self.scene.pans[target]
+        aim = {"pan": self.scene.base_pans.get(target, survey_pan)}   # the base camera's, once it has measured
+        if not self.cfg.cups.base_distance.calibrated:
+            raise RuntimeError("the base camera's distance is not calibrated: calibrate it in the Lab's Calibration "
+                               "tab, then try again")
+
+        def over(reach: float) -> tuple[float, float]:
+            """The pan and jaw reach that put the held cup's centre over the centre of the target cup, `reach` out
+            at aim["pan"]. The side grasp holds the cup held_side_m to the side of the arm's line, so the arm
+            points asin(held_side / reach) short of the target cup and the jaws stop sqrt(reach² - held_side²)
+            out; then pan_offset_deg and lip_ahead_m move it on for the tipped cup's lip. The pour policy learnt
+            its moves from right over the target cup, where its takes start (pan 0 in them): none of this."""
+            if self.pour_policy is not None:
+                return aim["pan"], reach
+            side = min(p.held_side_m, 0.9 * reach)
+            ahead = float(np.sqrt(reach ** 2 - side ** 2))
+            pan = aim["pan"] - float(np.degrees(np.arctan2(side, ahead))) + p.pan_offset_deg
+            return pan, ahead - p.lip_ahead_m
+
+        async def measure() -> tuple[float, float]:
+            reach = self.scene.base_reaches.get(target)
+            if reach is None:
+                seen = await self.measure_from_base(survey_pan)
+                if seen is None:
+                    raise RuntimeError(f"the base camera did not see the target cup at pan {survey_pan:+.0f}° - "
+                                       "holding the cup (Return puts it back)")
+                reach = self.scene.base_reaches[target] = seen["reach"]
+                aim["pan"] = self.scene.base_pans[target] = seen["cup_pan"]
+                self.say(f"base camera: the target cup is {reach_words(reach)} at pan {aim['pan']:+.1f}° "
+                         f"(Survey: {survey_pan:+.1f}°)")
+            return over(reach)
+
         self.talk("adding", level="" if level == "normal" else ("a little" if level == "little" else "lots of"),
                   ingredient=what)
-        await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup",
-                             slack=p.height_slack_m)
+        known = self.scene.base_reaches.get(target)
+        # Still to be measured: turn straight to the target cup first, so the base camera looks right at it, as it was
+        # calibrated; measure() then gives the pan and reach to go on to.
+        pan, reach = over(known) if known else (aim["pan"], kinematics.plane(self.arm.pos)[0])
+        try:
+            await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup", turned=measure,
+                                 slack=p.height_slack_m, lifted=self._cup_still_held)
+        except CupNotHeld as e:
+            self.say(f"the {what} is not in the gripper ({e}) - opening it and looking for the cup again")
+            request.grasp_pose = None
+            await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
+            self.arm.lock_pitch(None)
+            self.arm.lock_roll(None)
+            return "CHECK"
         request.carried = request.step
         return "POUR"
 
+    async def _cup_still_held(self) -> None:
+        """Up at carry height, before anything is carried anywhere: is the cup in the jaws? Verify cannot tell (an
+        empty gripper also stops at the squeeze_pct it was sent to). The held cup sits in the same place in the wrist
+        picture in every pose and fills verify.carry_check.region with white; empty jaws show the room instead.
+        Raises CupNotHeld. A few new pictures, no detector: about 0.2 s. No wrist picture: it cannot tell, goes on."""
+        v = self.cfg.verify
+        c = v.carry_check
+        whites, seen, began = [], self.wrist.stamp, time.monotonic()
+        while len(whites) < c.frames and time.monotonic() - began < 1.0:
+            if self.wrist.stamp != seen and (frame := self.wrist.read()) is not None:
+                seen = self.wrist.stamp
+                h, w = frame.shape[:2]
+                part = frame[int(h * c.region.y1):int(h * c.region.y2), int(w * c.region.x1):int(w * c.region.x2)]
+                whites.append(white_fraction(part, 0.0, 0.0, v.white_level, v.white_spread))
+            await asyncio.sleep(0.01)
+        if not whites:
+            self.say("no wrist picture to check the cup is held - carrying on")
+            return
+        white = float(np.median(whites))
+        self.view["held_p"] = white
+        if white < c.white:
+            raise CupNotHeld(f"{white:.0%} of the cup's place in the picture is white, need {c.white:.0%}")
+
+    async def measure_from_base(self, pan: float, looks: int | None = None) -> dict | None:
+        """How far out the cup standing at `pan` is, from the base camera, with the arm still: up to `looks`
+        pictures (cups.base_distance.looks), stopping at the first that shows it. None if none did. Each picture
+        is one detection, ~1 s on the Pi's CPU."""
+        bd, hfov = self.cfg.cups.base_distance, self.cfg.cameras.base.hfov_deg
+        if self.detector is None:
+            return None
+        still = time.monotonic()
+        for _ in range(looks or bd.looks):
+            # a frame taken after the arm stopped (the camera turns with it)
+            while self.base.stamp - self.cfg.base_camera.latency_s < still and time.monotonic() - still < 1.0:
+                await asyncio.sleep(0.01)
+            frame = self.base.read()
+            if frame is None:
+                return None
+            height, width = frame.shape[:2]
+            # Its own, lower score bar: a cup this near is big and cut off by the picture's bottom edge, which the
+            # detector scores low; only the cup straight ahead is taken, so a weak sighting is no risk.
+            found = await asyncio.to_thread(self.detector.detect, frame, min(bd.confidence, self.cfg.check.confidence))
+            d = basedist.pick(found, width, height, self.bearing_for(pan), bd, hfov)
+            if d is None and bd.near_labels:
+                # A cup this near, cut off by the picture's bottom, is something else to the COCO detector (a
+                # "chair" in 2026-12-12's 25 cm picture) but its box is still the cup's: take such a box, when it
+                # is the one straight ahead and whole, but only with a firm score.
+                near = await asyncio.to_thread(self.detector.detect, frame, bd.near_confidence, list(bd.near_labels))
+                d = basedist.pick(near, width, height, self.bearing_for(pan), bd, hfov)
+                found = found + near
+            self.base_seen = {"t": time.monotonic(), "size": (width, height), "pan": pan,
+                              "box": None if d is None else d.box,
+                              "boxes": [x.box for x in found], "scores": [round(x.score, 2) for x in found]}
+            if d is not None:
+                frac = (d.box[2] - d.box[0]) / width
+                reach = basedist.reach(frac, bd)
+                self.base_seen.update(width=frac, reach=reach)
+                if bd.calibrated:   # where it stands, in pan: only the calibration knows the camera's real lens
+                    cam = self.cfg.base_camera
+                    bearing = vision.bearing_deg((d.box[0] + d.box[2]) / 2, width, hfov)
+                    self.base_seen["cup_pan"] = (self.arm.pos["shoulder_pan"] + cam.yaw_deg
+                                                 + cam.pan_sign * basedist.angle(bearing, reach, bd, hfov))
+                return dict(self.base_seen)
+            await asyncio.to_thread(cv2.imwrite, str(config.ROOT / "runs" / "base_distance_miss.jpg"), frame)
+            still = time.monotonic()
+        return None
+
     async def _pour(self) -> str:
-        """Tip the cup over the target (wrist_roll, the one move that may tip it), hold it there for as long as
-        the amount needs (pour.seconds), tip it back upright. Safe Stop here tips it back first (_safe_stop)."""
+        """Tip the cup over the target (wrist_roll, the one move that may tip it), pour as much as the amount needs,
+        tip it back upright. Scripted with pour.flow: see the flow start, then a steady stream (_pour_by_flow).
+        Otherwise: tip by tilt_deg and hold for pour.seconds. Safe Stop here tips it back first (_safe_stop)."""
         request, p = self.request, self.cfg.pour
         what, level, _ = request.plan.pours[request.step]
         if what in request.done:
@@ -2257,30 +2235,126 @@ class Brain:
         if not low <= tipped <= high:
             raise ArmError(f"cannot tip the cup to wrist_roll {tipped:.0f}° (its range is {low:.0f}..{high:.0f}°): "
                            "check pour.tilt_deg and pour.roll_sign")
+        seconds = p.seconds[what][level]
         self.arm.lock_roll(None)
         try:
             # From the first degree of tipping it counts as poured, also if it is interrupted: a resumed recipe may
             # pour too little, never twice.
             request.done.append(what)
-            if self.pour_policy is not None:
-                await self._pour_policy(what, roll0)
-            else:
-                self.detail = f"Tipping the {what} into the target cup."
-                await self.arm.goto({"wrist_roll": tipped}, p.tilt_speed_dps)
-            seconds = p.seconds[what][level]
-            started = time.monotonic()
-            while (left := seconds - (time.monotonic() - started)) > 0 and not self.take("poured"):
-                self.view["countdown"] = left
-                self.detail = f"Pouring {level} {what}: {left:.1f} of {seconds} s left."
-                await asyncio.sleep(0.05)
+            said = None
+            if self.pour_policy is None and p.flow.enabled:
+                if self.wrist.read() is None:
+                    self.say("no wrist camera picture to watch the flow in - pouring by time instead")
+                else:
+                    said = await self._pour_by_flow(what, level, roll0, seconds)
+            if said is None:
+                if self.pour_policy is not None:
+                    await self._pour_policy(what, roll0)
+                else:
+                    self.detail = f"Tipping the {what} into the target cup."
+                    await self.arm.goto({"wrist_roll": tipped}, p.tilt_speed_dps)
+                started = time.monotonic()
+                while (left := seconds - (time.monotonic() - started)) > 0 and not self.take("poured"):
+                    self.view["countdown"] = left
+                    self.detail = f"Pouring {level} {what}: {left:.1f} of {seconds} s left."
+                    await asyncio.sleep(0.05)
+                said = f"poured {level} {what} ({seconds} s)"
             self.detail = f"Tipping the {what} back upright."
             await self.arm.goto({"wrist_roll": roll0}, p.tilt_speed_dps)
         finally:
             self.arm.lock_roll(roll0)
             if self.arm.pitch_lock is None:   # the pour policy moved freely: level the cup again, as it was
                 self.arm.lock_pitch(request.pitch0)
-        self.say(f"poured {level} {what} ({seconds} s)")
+        self.say(said)
         return "PUT_BACK"
+
+    async def _wrist_frame(self, seen: float) -> tuple[float, np.ndarray | None]:
+        """The next wrist frame newer than `seen` (its stamp), waiting up to 0.2 s for it."""
+        waited = time.monotonic()
+        while self.wrist.stamp == seen and time.monotonic() - waited < 0.2:
+            await asyncio.sleep(0.003)
+        return self.wrist.stamp, self.wrist.read()
+
+    async def _pour_by_flow(self, what: str, level: str, roll0: float, seconds: float) -> str:
+        """Pour a steady stream (pourflow.py): tip fast to just short of where a full cup would pour, creep on
+        until the flow box sees the liquid at the lip (or the operator presses Flowing), then tip as the volume
+        left needs for rate_ml_s, for `seconds`. Returns what to say about it."""
+        f = self.cfg.pour.flow
+        cup = pourflow.Cup(f.cup_radius_m, f.cup_height_m)
+        sign = self.cfg.pour.roll_sign
+
+        def tilt() -> float:
+            return sign * (self.arm.pos["wrist_roll"] - roll0)
+
+        def roll(angle: float) -> dict:
+            return {"wrist_roll": roll0 + sign * min(angle, self.cfg.pour.tilt_deg)}
+
+        watch, trace = pourflow.FlowWatch(f), pourflow.Trace(what, level, f.save_crops)
+        self.view["flow"] = {"score": 0.0, "threshold": f.threshold}
+        fast = max(0.0, cup.tilt_for(f.full_ml) - f.margin_deg)
+        self.detail = f"Tipping the {what} to {fast:.0f}°, just before a full cup would pour."
+        await self.arm.goto(roll(fast), self.cfg.pour.tilt_speed_dps, close_enough_deg=3)
+        # The reference from here, tipped: what the fast tip turned in the picture (light, shadows) is not flow.
+        seen, frame = await self._wrist_frame(self.wrist.stamp)   # a new picture, from after the tip
+        if frame is None:
+            raise RuntimeError("no wrist picture to watch the pour with")
+        watch.reference(frame)
+
+        # Creep on, watching the lip.
+        self.arm.set_target(roll(f.max_onset_deg), f.creep_dps)
+        onset, why = None, "seen"
+        deadline = time.monotonic() + (f.max_onset_deg - tilt()) / f.creep_dps + 3
+        while onset is None:
+            if time.monotonic() > deadline:
+                self.arm.hold()
+                raise ArmError(f"the wrist did not tip the cup past {tilt():.0f}° (heading for {f.max_onset_deg}°)")
+            seen, frame = await self._wrist_frame(seen)
+            if frame is None:
+                raise RuntimeError("wrist camera stopped during the pour")
+            score = watch.score(frame)
+            self.view["flow"]["score"] = score
+            trace.add(tilt(), score, "creep", frame if f.save_crops else None, f.box)
+            if self.take("flowing"):
+                trace.mark("operator_flowing", round(tilt(), 1))
+                onset, why = tilt(), "pressed"
+            elif watch.flowing:
+                onset = tilt() - f.creep_dps * f.latency_s
+            elif tilt() >= f.max_onset_deg - 1:
+                onset, why = tilt(), "never seen"
+            else:
+                self.detail = (f"Tipping the {what} slowly, watching for the flow: {tilt():.0f}°, the lip "
+                               f"{score:.2f} changed (flowing at {f.threshold:.2f}).")
+        onset = max(onset, 0.0)
+        volume = cup.volume_ml(onset)
+        want = f.rate_ml_s * seconds
+        trace.mark("onset_deg", round(onset, 1))
+        trace.mark("onset_by", why)
+        trace.mark("volume_ml", round(volume, 1))
+        if why == "never seen":
+            self.say(f"no flow seen up to {onset:.0f}°: taking it as the start (check pour.flow.box and threshold)")
+
+        # Pour: follow the volume down.
+        self.arm.hold()
+        started, poured = time.monotonic(), 0.0
+        while (elapsed := time.monotonic() - started) < seconds and not self.take("poured"):
+            poured = min(want, f.rate_ml_s * elapsed)
+            goal = cup.tilt_for(max(volume - poured, 0.0)) + f.lead_deg
+            self.arm.set_target(roll(goal), self.cfg.arm.max_speed_dps)
+            self.view["countdown"] = seconds - elapsed
+            self.detail = (f"Pouring {level} {what}: {poured:.0f} of {want:.0f} ml, tipped {tilt():.0f}° "
+                           f"(the flow started at {onset:.0f}°, about {volume:.0f} ml in the cup).")
+            seen, frame = await self._wrist_frame(seen)
+            if frame is not None:
+                self.view["flow"]["score"] = watch.score(frame)
+                trace.add(tilt(), watch.last, "pour", frame if f.save_crops and elapsed < 1.0 else None, f.box)
+        poured = min(want, f.rate_ml_s * (time.monotonic() - started))
+        trace.mark("poured_ml", round(poured, 1))
+        trace.mark("end_deg", round(tilt(), 1))
+        await asyncio.to_thread(trace.save)
+        self.arm.hold()
+        short = f" - the cup held only about {volume:.0f} ml" if want > volume else ""
+        return (f"poured {level} {what}: flow {'seen' if why == 'seen' else why} at {onset:.0f}° (about "
+                f"{volume:.0f} ml in the cup), {poured:.0f} ml over {seconds} s{short}")
 
     async def _pour_policy(self, what: str, roll0: float) -> None:
         """The pour policy (pour.mode act) drives every joint, as in its demonstrations, until it has tipped the cup

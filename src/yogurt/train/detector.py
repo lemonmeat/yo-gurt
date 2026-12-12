@@ -31,6 +31,7 @@ HAILO_ARCH = "hailo10h"   # AI HAT+ 2. The original AI HAT+ is hailo8, a differe
 # The HEF's NMS drops boxes below this score on the chip and nothing can recover them afterwards, so it is
 # set to the lowest score anything asks for (the Lab's box proposals use 0.1); check.confidence filters above it.
 HAILO_MIN_SCORE = 0.1
+FRAMES_PER_RUN = 20   # held out for testing in runs this long, so a test picture's near-twin is not trained on
 
 
 def export(weights, cfg) -> None:
@@ -89,12 +90,25 @@ def train(cfg, epochs: int) -> None:
     if several < with_cup // 4:
         print("Note: the robot sees several cups side by side; label more pictures with 2+ cups in them, every cup "
               "boxed, or it may merge neighbours into one box or miss the second.")
-    # Hold out whole capture sessions: frames from one burst look alike.
-    sessions = sorted({f.parent for f in images})
-    random.Random(0).shuffle(sessions)
-    held_out = set(sessions[: max(1, len(sessions) // 6)]) if len(sessions) > 1 else set()
-    val = [f for f in images if f.parent in held_out] or images[::6]
+    # Hold out runs of consecutive frames (frames next to each other look alike), a sixth of the runs of every
+    # burst: with few bursts, holding out whole bursts can take most of the cups away from training.
+    def run_of(f):
+        return f.parent, sorted(f.parent.glob("*.jpg")).index(f) // FRAMES_PER_RUN
+    held_out = set()
+    for burst in sorted({f.parent for f in images}):   # about a sixth of each burst, so every kind of picture is tested
+        pictures = [f for f in images if f.parent == burst]
+        runs = sorted({run_of(f) for f in pictures})
+        random.Random(0).shuffle(runs)
+        for run in runs[:-1]:   # never the whole burst
+            if sum(run_of(f) in held_out for f in pictures) >= len(pictures) / 6:
+                break
+            held_out.add(run)
+    val = [f for f in images if run_of(f) in held_out] or images[::6]
     training = [f for f in images if f not in set(val)]
+    tested = set(val)
+    cup_pics = {f for f, n in zip(images, cups, strict=True) if n > 0}
+    print(f"{len(training)} pictures to train on ({len(cup_pics - tested)} with cups), {len(val)} held out to test "
+          f"({len(cup_pics & tested)} with cups)")
     WORK.mkdir(parents=True, exist_ok=True)
     (WORK / "train.txt").write_text("\n".join(map(str, training)))
     (WORK / "val.txt").write_text("\n".join(map(str, val)))
