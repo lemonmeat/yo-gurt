@@ -518,8 +518,8 @@ def make_app(cfg, brain: Brain) -> web.Application:
 
     @routes.get("/api/lab/datasets/{name}/episodes/{index:\\d+}/cube")
     async def lab_cube(request):
-        """Where the cube is in each frame of an episode: [x1, y1, x2, y2, score] as fractions of the picture,
-        or null. Starts the scan if needed and returns the boxes found so far, from frame ?since= on."""
+        """The cups in the frames of an episode scanned so far (lab.CubeScans.get), from the ?since=-th scanned
+        on. Starts the scan if needed."""
         name = request.match_info["name"]
         not_recording(name)
         if brain.detector is None:
@@ -527,7 +527,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
         since = max(0, int(request.query.get("since", 0)))
         scan = await asyncio.to_thread(cube_scans.get, name, int(request.match_info["index"]),
                                        request.query.get("camera", "wrist"))
-        return web.json_response({**scan, "since": since, "boxes": scan["boxes"][since:]})
+        return web.json_response({**scan, "since": since, "found": scan["found"][since:]})
 
     @routes.get("/api/lab/datasets/{name}/videos/{camera}/{chunk:\\d+}/{file:\\d+}")
     async def lab_video(request):

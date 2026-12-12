@@ -1407,28 +1407,39 @@ function showFrame(f) {
   drawCube();
 }
 
-// cube overlay: the yogurt detector run on every frame of the episode (on the robot, on the AI HAT+ 2), drawn on
-// the video: the frame's box, and the cube's centre averaged over the last 10 frames (red) and 100 (purple)
-let CUBE = null;   // {name, index, boxes: [[x1,y1,x2,y2,score] | null per frame], total, error}
+// cups overlay: the robot's cup detector run over the episode's frames (lab.CubeScans), drawn on the video: every
+// cup in the frame, the one nearest the middle (the one a grasp goes for) in orange, and its centre averaged over the
+// last 10 frames (red) and 100 (purple). The scan goes coarse to fine (every 32nd frame first, about a second a
+// frame on the Pi's CPU): until a frame is scanned, the nearest scanned one is shown, dashed.
+let CUBE = null;   // {name, index, frames: Map frame -> boxes [[x1,y1,x2,y2,score,label], ...], got, total, stride, complete, error}
 async function loadCube(name, i, cam) {
-  const mine = CUBE = {name, index:i, boxes:[], total:0, error:null};
+  const mine = CUBE = {name, index:i, frames:new Map(), got:0, total:0, stride:null, complete:false, error:null};
   drawCube();
   while (CUBE === mine) {
     try {
-      const j = await get(`/api/lab/datasets/${enc(name)}/episodes/${i}/cube?camera=${enc(cam)}&since=${mine.boxes.length}`);
+      const j = await get(`/api/lab/datasets/${enc(name)}/episodes/${i}/cube?camera=${enc(cam)}&since=${mine.got}`);
       if (CUBE !== mine) return;
-      if (j.since === mine.boxes.length) mine.boxes.push(...j.boxes);
-      mine.total = j.total;
+      if (j.since === mine.got) { for (const [f, boxes] of j.found) mine.frames.set(f, boxes); mine.got += j.found.length; }
+      Object.assign(mine, {total:j.total, stride:j.stride, complete:j.complete, error:j.error});
     } catch (e) { if (CUBE === mine) mine.error = e.message; }
     drawCube();
-    if (mine.error || (mine.total && mine.boxes.length >= mine.total)) return;
+    if (mine.error || mine.complete) return;
     await new Promise(r => setTimeout(r, 400));
   }
 }
-function cubeAverage(f, n) {   // mean centre of the cube over frames f-n+1 .. f, leaving out frames it was not seen in
+const middle = boxes => boxes && boxes.length   // the cup nearest the middle of the picture
+  ? boxes.reduce((a, b) => Math.abs((a[0] + a[2]) / 2 - .5) <= Math.abs((b[0] + b[2]) / 2 - .5) ? a : b) : null;
+function nearestScanned(f) {   // [frame, boxes] of the nearest frame scanned so far, within 32 frames
+  for (let d = 0; d <= 32; d++) {
+    if (CUBE.frames.has(f - d)) return [f - d, CUBE.frames.get(f - d)];
+    if (CUBE.frames.has(f + d)) return [f + d, CUBE.frames.get(f + d)];
+  }
+  return null;
+}
+function cubeAverage(f, n) {   // mean centre of the middle cup over the frames f-n+1 .. f scanned so far, where seen
   let x = 0, y = 0, k = 0;
-  for (let i = Math.max(0, f - n + 1); i <= Math.min(f, CUBE.boxes.length - 1); i++) {
-    const b = CUBE.boxes[i];
+  for (let i = Math.max(0, f - n + 1); i <= f; i++) {
+    const b = middle(CUBE.frames.get(i));
     if (b) { x += (b[0] + b[2]) / 2; y += (b[1] + b[3]) / 2; k++; }
   }
   return k ? [x / k, y / k] : null;
@@ -1436,10 +1447,10 @@ function cubeAverage(f, n) {   // mean centre of the cube over frames f-n+1 .. f
 function drawCube() {
   const cv = $("v-cube"), stat = $("v-cubestat");
   if (!CUBE) { stat.textContent = ""; cv.width = 0; return; }
-  const done = CUBE.boxes.length, seen = CUBE.boxes.filter(Boolean).length;
-  stat.textContent = CUBE.error ? `· cube: ${CUBE.error}`
-    : CUBE.total && done >= CUBE.total ? `· cube seen in ${seen}/${done} frames`
-    : `· finding the cube… ${done}/${CUBE.total || "?"} frames`;
+  const done = CUBE.frames.size, seen = [...CUBE.frames.values()].filter(b => b.length).length;
+  stat.textContent = CUBE.error ? `· cups: ${CUBE.error}`
+    : CUBE.complete ? `· cups seen in ${seen}/${done} frames`
+    : `· finding the cups… ${done}/${CUBE.total || "?"} frames` + (CUBE.stride ? ` (every ${CUBE.stride === 1 ? "" : CUBE.stride + (CUBE.stride === 2 ? "nd" : "th") + " "}frame done)` : "");
   // the canvas lies exactly over the video element; the picture inside it may be letterboxed
   const w = vid.clientWidth, h = vid.clientHeight, dpr = window.devicePixelRatio || 1;
   Object.assign(cv.style, {left: vid.offsetLeft + "px", top: vid.offsetTop + "px", width: w + "px", height: h + "px"});
@@ -1449,23 +1460,30 @@ function drawCube() {
   if (!vid.videoWidth || !w) return;
   const s = Math.min(w / vid.videoWidth, h / vid.videoHeight), cw = vid.videoWidth * s, ch = vid.videoHeight * s;
   const ox = (w - cw) / 2, oy = (h - ch) / 2, X = v => ox + v * cw, Y = v => oy + v * ch;
-  const f = frame, box = CUBE.boxes[f];
+  const f = frame, near = nearestScanned(f);
   g.font = "12px ui-sans-serif, system-ui, sans-serif"; g.textBaseline = "middle";
-  if (box) {
-    g.strokeStyle = "#f59e0b"; g.lineWidth = 2;
-    g.strokeRect(X(box[0]), Y(box[1]), X(box[2]) - X(box[0]), Y(box[3]) - Y(box[1]));
-    const label = `yogurt ${box[4].toFixed(2)}`, tw = g.measureText(label).width;
-    g.fillStyle = "rgba(0,0,0,.7)"; g.fillRect(X(box[0]), Y(box[1]) - 18, tw + 8, 16);
-    g.fillStyle = "#f59e0b"; g.fillText(label, X(box[0]) + 4, Y(box[1]) - 10);
+  if (near) {
+    const [at, boxes] = near, main = middle(boxes);
+    g.setLineDash(at === f ? [] : [6, 4]);   // dashed: the boxes of a nearby frame, this one is not scanned yet
+    for (const box of [...boxes.filter(b => b !== main), ...(main ? [main] : [])]) {   // the middle cup on top
+      const colour = box === main ? "#f59e0b" : "#9ca3af";
+      g.strokeStyle = colour; g.lineWidth = 2;
+      g.strokeRect(X(box[0]), Y(box[1]), X(box[2]) - X(box[0]), Y(box[3]) - Y(box[1]));
+      const label = `${box[5] || "cup"} ${box[4].toFixed(2)}`, tw = g.measureText(label).width;
+      g.fillStyle = "rgba(0,0,0,.7)"; g.fillRect(X(box[0]), Y(box[1]) - 18, tw + 8, 16);
+      g.fillStyle = colour; g.fillText(label, X(box[0]) + 4, Y(box[1]) - 10);
+    }
+    g.setLineDash([]);
   }
   const dot = (p, colour) => { if (!p) return;
     g.beginPath(); g.arc(X(p[0]), Y(p[1]), 7, 0, 7); g.fillStyle = colour; g.fill();
     g.lineWidth = 2; g.strokeStyle = "#000"; g.stroke(); };
-  if (f < done) { dot(cubeAverage(f, 100), "#a855f7"); dot(cubeAverage(f, 10), "#ef4444"); }   // short average on top
+  dot(cubeAverage(f, 100), "#a855f7"); dot(cubeAverage(f, 10), "#ef4444");   // short average on top
   // legend, bottom left of the picture
-  const legend = [["#ef4444", "last 10 frames"], ["#a855f7", "last 100 frames"]];
+  const legend = [["#f59e0b", "cup nearest the middle"], ["#ef4444", "its last 10 frames"], ["#a855f7", "last 100"]];
   let lx = ox + 10; const ly = oy + ch - 14;
-  g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(ox + 4, ly - 10, 232, 20);
+  const lw = legend.reduce((t, [, text]) => t + 22 + g.measureText(text).width, 0);
+  g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(ox + 4, ly - 10, lw + 8, 20);
   for (const [colour, text] of legend) {
     g.beginPath(); g.arc(lx + 5, ly, 5, 0, 7); g.fillStyle = colour; g.fill();
     g.fillStyle = "#e5e7eb"; g.fillText(text, lx + 14, ly); lx += 22 + g.measureText(text).width;

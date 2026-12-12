@@ -910,19 +910,24 @@ def episode_frames(name: str, index: int, camera: str):
 
 
 class CubeScans:
-    """The yogurt detector run over every frame of recorded episodes, for the Lab's player: it draws the cube
-    and its moving averages on the video. A scan runs in its own thread and its boxes are handed out as they
-    come (the player polls), so the overlay fills in while the video plays; finished scans are kept (a few
-    numbers a frame) until the dataset changes. A scan nobody has asked about for a while stops."""
+    """The robot's cup detector run over the frames of recorded episodes, for the Lab's player: it draws every
+    cup it finds on the video, and the moving averages of the one nearest the middle (the one a grasp goes for).
+    The detector takes about a second a frame on the Pi's CPU, so a scan goes coarse to fine: every 32nd frame
+    first, then every 16th, and so on down to every frame, and the player shows the nearest frame scanned so far.
+    A scan runs in its own thread and hands out frames as they are done (the player polls); finished scans are
+    kept until the dataset changes. A scan nobody has asked about for a while stops, and carries on if asked."""
 
     IDLE_S = 30.0
+    STRIDES = (32, 16, 8, 4, 2, 1)
 
     def __init__(self, detect):
-        self.detect = detect   # frame -> detections, best first (the robot's yogurt detector)
+        self.detect = detect   # frame -> detections, best first (the robot's cup detector)
         self.scans: dict[tuple, dict] = {}
         self.lock = threading.Lock()
 
     def get(self, name: str, index: int, camera: str) -> dict:
+        """{total, found: [[frame, [[x1, y1, x2, y2, score, label], ...]], ...] in the order scanned, stride: how
+        far apart the frames scanned so far are, complete, error}. Boxes are fractions of the picture."""
         path = dataset_dir(name)
         version = (path / "meta" / "info.json").stat().st_mtime_ns
         key = (name, version, index, camera)
@@ -932,38 +937,43 @@ class CubeScans:
                 episode = next((r for r in _episodes(path, _info(path)) if r["index"] == index), None)
                 if episode is None:
                     raise LookupError(f"{name} has no episode {index}")
-                scan = {"boxes": [], "total": episode["length"], "error": None, "stopped": True,
-                        "asked": time.monotonic()}
+                scan = {"found": [], "done": set(), "total": episode["length"], "stride": None, "complete": False,
+                        "error": None, "stopped": True, "asked": time.monotonic()}
                 self.scans[key] = scan
                 for old in [k for k in self.scans if k[0] == name and k[1] != version]:
                     del self.scans[old]   # the dataset was rewritten: its old scans no longer match
-            if scan["stopped"] and scan["error"] is None and len(scan["boxes"]) < scan["total"]:
+            if scan["stopped"] and scan["error"] is None and not scan["complete"]:
                 scan["stopped"] = False   # new, or left idle part-way: carry on from where it got to
                 threading.Thread(target=self._run, args=(key, scan), name=f"cube-scan-{name}-{index}",
                                  daemon=True).start()
             scan["asked"] = time.monotonic()
-            return {"total": scan["total"], "done": len(scan["boxes"]), "boxes": list(scan["boxes"]),
-                    "error": scan["error"]}
+            return {"total": scan["total"], "found": list(scan["found"]), "stride": scan["stride"],
+                    "complete": scan["complete"], "error": scan["error"]}
 
     def _run(self, key: tuple, scan: dict) -> None:
         name, _, index, camera = key
         try:
-            for i, frame in enumerate(episode_frames(name, index, camera)):
-                if i < len(scan["boxes"]):
-                    continue   # resuming: these frames were done before (decoding them again is cheap)
-                if time.monotonic() - scan["asked"] > self.IDLE_S:
-                    return   # the player moved on: get() starts it again if asked
-                found = self.detect(frame)
-                if found:
-                    height, width = frame.shape[:2]
-                    x1, y1, x2, y2 = found[0].box
-                    scan["boxes"].append([round(x1 / width, 4), round(y1 / height, 4), round(x2 / width, 4),
-                                          round(y2 / height, 4), round(found[0].score, 3)])
-                else:
-                    scan["boxes"].append(None)
-            scan["total"] = len(scan["boxes"])   # a video a frame short of its index: finish anyway
+            for stride in self.STRIDES:
+                todo = [i for i in range(0, scan["total"], stride) if i not in scan["done"]]
+                if todo:
+                    wanted, length = set(todo), 0
+                    for i, frame in enumerate(episode_frames(name, index, camera)):
+                        length = i + 1
+                        if i not in wanted:
+                            continue   # decoding a frame is cheap next to looking for cups in it
+                        if time.monotonic() - scan["asked"] > self.IDLE_S:
+                            return   # the player moved on: get() starts it again if asked
+                        height, width = frame.shape[:2]
+                        boxes = [[round(d.box[0] / width, 4), round(d.box[1] / height, 4), round(d.box[2] / width, 4),
+                                  round(d.box[3] / height, 4), round(d.score, 3), d.label]
+                                 for d in self.detect(frame)]
+                        scan["done"].add(i)
+                        scan["found"].append([i, boxes])
+                    scan["total"] = min(scan["total"], length) or scan["total"]   # a video a frame short of its index
+                scan["stride"] = stride
+            scan["complete"] = True
         except Exception as e:
-            log.exception("finding the cube in %s episode %d", name, index)
+            log.exception("finding the cups in %s episode %d", name, index)
             scan["error"] = str(e)
         finally:
             scan["stopped"] = True
