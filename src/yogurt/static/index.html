@@ -103,6 +103,7 @@
   .cupstrip .said { color:var(--g500); }
 
   /* stand-in controls */
+  td select.picker { display:block; margin:0 0 4px; }
   select.picker { height:36px; min-width:220px; max-width:100%; border:1px solid var(--g800); background:var(--g950); border-radius:6px; padding:0 8px; color:#fff; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
   input[type=text] { flex:1; min-width:160px; height:36px; padding:0 12px; border-radius:6px; border:1px solid var(--g700);
@@ -242,12 +243,15 @@
   <section class="card pad c4">
     <div class="ctitle">Models and hardware</div>
     <table class="kv" id="health"></table>
-    <div class="ctitle mt">Grasp model <span class="sub">Idle or Safe Stop</span></div>
-    <div class="row"><select class="picker" id="policy" aria-label="Grasp model" title="Which ACT checkpoint, the scripted grasp, or a checkpoint then the scripted grasp (hybrid) Grasp uses"></select>
-      <span class="note" id="policy-note"></span></div>
-    <div class="ctitle mt">Yogurt detector <span class="sub">Idle or Safe Stop</span></div>
-    <div class="row"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart"></select>
-      <span class="note" id="detector-note"></span></div>
+    <!-- the pickers live in their model's row of the table above (renderHealth moves them there once) -->
+    <div hidden>
+      <div id="pick-policy"><select class="picker" id="policy" aria-label="Grasp model" title="Which ACT checkpoint, the scripted grasp, the scripted cup grasp, or a checkpoint then the scripted grasp (hybrid) Grasp uses. Idle or Safe Stop"></select>
+        <span class="note" id="policy-note"></span></div>
+      <div id="pick-detector"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart. Idle or Safe Stop"></select>
+        <span class="note" id="detector-note"></span></div>
+      <div id="pick-verify"><select class="picker" id="verify" aria-label="Verify method" title="How Verify decides the cup is held: the scripted check (no model) or the trained model, which was trained on a cube. Idle or Safe Stop"></select>
+        <span class="note" id="verify-note"></span></div>
+    </div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i"><use href="#i-redo"/></svg>Reconnect hardware</button>
       <button class="btn" id="reload" data-in="SAFE_STOP" title="Load model files again after training (Safe Stop only)">Reload models</button>
       <button class="btn" id="restart" title="Stop and start the whole app again (only at rest)"><svg class="i"><use href="#i-redo"/></svg>Restart app</button>
@@ -327,7 +331,7 @@ $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toa
 $("restart").onclick = () => { if (!confirm("Restart the app?")) return;
   post("/api/restart").then(() => { toast("Restarting - the page reloads when the app is back");
     setTimeout(() => { const t = setInterval(() => fetch(location.origin + "/api/status").then(r => { if (r.ok) { clearInterval(t); location.reload(); } }).catch(() => {}), 3000); }, 8000); }).catch(() => {}); };
-$("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies(); loadDetectors(); }).catch(() => {});
+$("reload").onclick = () => post("/api/models/reload").then(() => { loadPolicies(); loadDetectors(); loadVerify(); }).catch(() => {});
 
 // ---- grasp model picker ----
 function showPolicies(p) {
@@ -353,7 +357,7 @@ function showDetectors(d) {
   sel.innerHTML = (known ? "" : `<option value="${esc(d.current)}">${esc(d.current)} (not found)</option>`) +
     d.detectors.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("");
   sel.value = d.current;
-  $("detector-note").textContent = d.switching ? "loading…" : d.status;
+  $("detector-note").textContent = d.switching ? "loading…" : "";   // its status is the row's text
 }
 async function loadDetectors() { try { showDetectors(await get("/api/detectors")); } catch (e) {} }
 $("detector").onchange = async () => {
@@ -364,6 +368,22 @@ $("detector").onchange = async () => {
   finally { sel.disabled = !["IDLE", "SAFE_STOP"].includes(S.state); }
 };
 loadDetectors();
+
+// ---- verify method picker ----
+function showVerify(v) {
+  const sel = $("verify");
+  sel.innerHTML = v.options.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("");
+  sel.value = v.current;
+}
+async function loadVerify() { try { showVerify(await get("/api/verify")); } catch (e) {} }
+$("verify").onchange = async () => {
+  const sel = $("verify"), choice = sel.value;
+  sel.disabled = true; $("verify-note").textContent = "loading…";
+  try { showVerify(await post("/api/verify", {id: choice})); }
+  catch (e) { loadVerify(); }
+  finally { sel.disabled = !["IDLE", "SAFE_STOP"].includes(S.state); $("verify-note").textContent = ""; }
+};
+loadVerify();
 $("release").onclick = () => post("/api/arm/torque", {on:false}).catch(() => {});
 $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 
@@ -386,6 +406,26 @@ function renderCups(tags) {
   }
   const idle = S.state === "IDLE";   // a click centres the wrist camera on that cup (Idle only: the arm moves)
   setHTML($("cupstrip"), tags.map(t => `<button class="cupchip ${t.role}" data-cup="${t.k}" ${idle ? "" : "disabled"} style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°, ${t.reach_cm == null ? "distance not measured" : t.reach_cm.toFixed(0) + " cm out"}${idle ? " - click to centre the wrist camera on it" : " - in Idle, a click centres the wrist camera on it"}"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:var(--g200)">${t.k + 1} ${cupName(t)}</span>${t.reach_cm == null ? "" : ` <small>${t.reach_cm.toFixed(0)} cm</small>`}${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</button>`).join(""));
+}
+// Models and hardware: one row each, label and status text updated in place so a dropdown in a row (the grasp model,
+// the detector, the verify method) keeps its state while open. The pickers are moved into their rows once.
+const ROW_PICKERS = {act_grasp: "pick-policy", yogurt_detector: "pick-detector", grasp_verify: "pick-verify"};
+function renderHealth(rows) {
+  const table = $("health"), keys = new Set();
+  rows.forEach(([key, label, text, cls]) => {
+    keys.add(key);
+    let tr = [...table.rows].find(r => r.dataset.k === key);
+    if (!tr) {
+      tr = document.createElement("tr"); tr.dataset.k = key;
+      tr.innerHTML = `<th></th><td><div class="st"></div></td>`;
+      table.appendChild(tr);
+      if (ROW_PICKERS[key]) tr.cells[1].prepend($(ROW_PICKERS[key]));
+    }
+    tr.cells[0].innerHTML = label;
+    tr.cells[1].className = cls || "";
+    tr.cells[1].querySelector(".st").innerHTML = text;
+  });
+  [...table.rows].forEach(r => { if (!keys.has(r.dataset.k)) r.remove(); });
 }
 const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` class="${cls}"` : ""}>${v}</td></tr>`).join("");
 
@@ -442,6 +482,7 @@ function render() {
   document.querySelectorAll("[data-in]").forEach(b => b.disabled = !b.dataset.in.split(" ").includes(st));
   if ($("policy-note").textContent !== "loading…") $("policy").disabled = !["IDLE", "SAFE_STOP"].includes(st);
   if ($("detector-note").textContent !== "loading…") $("detector").disabled = !["IDLE", "SAFE_STOP"].includes(st);
+  if ($("verify-note").textContent !== "loading…") $("verify").disabled = !["IDLE", "SAFE_STOP"].includes(st);
 
   const r = S.request;
   renderCups(S.scene.tags);
@@ -460,10 +501,11 @@ function render() {
     : /did not answer|not found|error/i.test(v) ? "bad" : /:\/\/|^\/dev\//.test(v) ? "" : "bad";
   const a = S.arm;
   const armText = a.connected ? (a.sim ? "simulated (no servos)" : "ok on " + esc(a.port)) + (a.torque ? "" : " — servos released") : esc(a.fault || "disconnected");
-  setHTML($("health"), kv([
-    ...Object.entries(S.models).map(([k, v]) => [`model: ${esc(k)}`, esc(v), cls(v)]),
-    ...Object.entries(S.hardware).map(([k, v]) => [esc(k), esc(v), cls(v)]),
-    ["arm", armText, a.connected ? (a.sim ? "warn" : "ok") : "bad"]]));
+  const models = {act_grasp: "—", yogurt_detector: "—", grasp_verify: "—", ...S.models};   // each has a picker
+  renderHealth([
+    ...Object.entries(models).map(([k, v]) => [k, `model: ${esc(k)}`, esc(v), cls(v)]),
+    ...Object.entries(S.hardware).map(([k, v]) => ["hw:" + k, esc(k), esc(v), cls(v)]),
+    ["arm", "arm", armText, a.connected ? (a.sim ? "warn" : "ok") : "bad"]]);
 
   const teach = st === "SAFE_STOP", dis = teach ? "" : "disabled";
   $("armnote").textContent = "orange = where it is, grey = where it is going";

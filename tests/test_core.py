@@ -31,6 +31,7 @@ def make_brain(monkeypatch) -> fsm.Brain:
     cfg.arm.update(speed_dps=2000, max_speed_dps=2000, gripper_speed=2000, max_lead_deg=400,  # a fast simulated arm
                    carry_speed_dps=2000, carry_accel_dps2=1e6)
     cfg.pour["tilt_speed_dps"] = 2000
+    cfg.arm["glide_accel_dps2"] = 1e6
     # no trained models: the operator's buttons stand in for them
     cfg.models.update({name: "models/none" for name in cfg.models if name != "act_device"})
     monkeypatch.setattr(fsm, "parse_command",
@@ -352,6 +353,54 @@ def test_handoff_holds_still_until_the_hand_has_pulled_the_cup_away(monkeypatch)
         assert 0.5 <= time.monotonic() - began < 1.5
 
     asyncio.run(scenario())
+
+
+def test_a_move_without_a_cup_glides_instead_of_starting_and_stopping_dead(monkeypatch):
+    """goto() with nothing held ramps the leading joint up and down at arm.glide_accel_dps2 (a 40° move at 100°/s with
+    100°/s² takes about 1.3 s, not 0.4 s), the joints arrive together, and streamed targets never glide."""
+    async def scenario():
+        arm = make_brain(monkeypatch).arm
+        arm.settings["glide_accel_dps2"] = 100.0
+        start = dict(arm.cmd)
+        began = time.monotonic()
+        lift, elbow = start["shoulder_lift"] + 40.0, start["elbow_flex"] - 20.0
+        await arm.goto({"shoulder_lift": lift, "elbow_flex": elbow}, 100.0)
+        took = time.monotonic() - began
+        assert 1.0 < took < 2.5, took
+        assert arm.cmd["shoulder_lift"] == pytest.approx(lift) and arm.cmd["elbow_flex"] == pytest.approx(elbow)
+        assert not arm.glide
+        arm.set_target({"shoulder_lift": start["shoulder_lift"]}, 100.0)   # streamed: straight there at speed
+        assert not arm.glide
+
+    asyncio.run(scenario())
+
+
+def test_scripted_verify_passes_a_cup_filling_the_gripper_box_and_never_uses_the_cube_model(monkeypatch):
+    """The held-cup picture is a white wall in the gripper box (56 % white). Scripted verify (the default) passes it
+    without loading or asking the grasp-verify model, which was trained on a cube and scores cups 0.1-0.5; chosen as
+    the method, that model fails the same picture."""
+    async def scenario(mode):
+        brain = make_brain(monkeypatch)
+        brain.cfg.verify["mode"] = mode
+        calls = []
+        brain.verifier = None if mode == "scripted" else SimpleNamespace(prob=lambda frame: calls.append(1) or 0.2)
+        brain.wrist = TickingCamera()
+        brain.wrist.read = lambda max_age_s=1.0: np.full((360, 640, 3), 235, np.uint8)
+        runner = asyncio.ensure_future(brain.run())
+        brain.go("IDLE")
+        await reach(brain, "IDLE")
+        brain.go("VERIFY")
+        await reach(brain, "HANDOFF" if mode == "scripted" else "CHECK")
+        assert bool(calls) == (mode == "model")
+        runner.cancel()
+
+    assert brain_default_verify_is_scripted()
+    asyncio.run(scenario("scripted"))
+    asyncio.run(scenario("model"))
+
+
+def brain_default_verify_is_scripted() -> bool:
+    return config.load("laptop").verify.mode == "scripted"
 
 
 def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():

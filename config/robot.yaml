@@ -8,6 +8,7 @@ arm:
   max_speed_dps: 150      # ceiling for anything streamed: ACT actions, leader teleop
   carry_speed_dps: 30     # while a cup is held (Arm.lock_roll / lock_pitch): the fastest joint's speed ...
   carry_accel_dps2: 60    # ... reached and shed at this rate, so the cup's contents do not slosh
+  glide_accel_dps2: 240   # no cup: scripted moves (Arm.goto) glide the same way, as one path, ramping at this rate
   gripper_speed: 200      # % of travel per second
   limit_margin_deg: 3     # stay this far inside the calibrated joint range
   max_lead_deg: 15        # the command may lead the measured position by at most this much
@@ -231,8 +232,8 @@ grasp:
     sag_gain: 3.0           # per second: the height and angle sent are raised by this times what the servos report
                             # short of the straight line (stretched out the arm sags: 4 cm low and 8° tipped down
                             # 18 cm in, measured 2026-12-12)
-    pose_speed_dps: 120     # joint speed into the grasp pose: no cup in the jaws, so fast (the arm limits its
-                            # acceleration only while it holds a cup, Arm.carrying)
+    pose_speed_dps: 100     # the leading joint's speed into the grasp pose: no cup in the jaws, so fast, but it glides
+                            # (ramps up and down at arm.glide_accel_dps2) instead of starting and stopping dead
     speed_mps: 0.03         # how fast the jaw tips move in (m/s)
     speed_dps: 60           # most any joint is sent at while moving in
     max_travel_m: 0.20      # farthest in from the start position: no white by then, the cup is not there (Check)
@@ -277,8 +278,15 @@ gripper_box:
   size: 0.6               # side, as a fraction of the picture height
 
 verify:
-  threshold: 0.5          # P(held) needed
+  mode: scripted          # scripted: no model, held when the gripper box is white enough (white_box below) and the
+                          # jaws stopped part-shut. model: grasp_verify's P(held), trained on a cube, which scores a
+                          # held cup 0.1-0.5 (a dropdown in Models and hardware chooses, Idle or Safe Stop)
+  threshold: 0.5          # model: P(held) needed
   window_s: 1.0           # averaged over this long
+  white_box: 0.4          # scripted: held when this share of the gripper box is white: a cup in the jaws is a white
+                          # wall (a held cup measured 0.56, an empty box ~0)
+  white_level: 150        # a pixel is white when its darkest channel is at least this and its channels are within
+  white_spread: 45        # ... this of each other (as grasp.cup.white)
   autopilot_judge: model  # what decides held/empty under the autopilot: model (grasp_verify's P(held) on the gripper
                           # box) or gripper (where the gripper stopped: 5-17 % shut = held). Both are recorded.
 

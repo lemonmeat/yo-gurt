@@ -250,6 +250,17 @@ def make_app(cfg, brain: Brain) -> web.Application:
         await asyncio.to_thread(brain.use_detector, choice)
         return web.json_response(await asyncio.to_thread(brain.detectors))
 
+    @routes.get("/api/verify")
+    async def verify_modes(request):
+        return web.json_response(brain.verify_modes())
+
+    @routes.post("/api/verify")
+    async def verify_mode(request):
+        """Verify the grasp with the scripted check or the trained model from now on: Idle or Safe Stop only."""
+        choice = (await request.json())["id"]
+        await asyncio.to_thread(brain.use_verify_mode, choice)
+        return web.json_response(brain.verify_modes())
+
     @routes.post("/api/models/reload")
     async def reload_models(request):
         teaching_only()

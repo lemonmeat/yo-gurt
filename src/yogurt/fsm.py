@@ -213,7 +213,11 @@ class Brain:
         attempt = self._load_model
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
         self._load_detector()
-        self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
+        if self.cfg.verify.mode == "model":
+            self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
+        else:   # scripted verify: the cube-trained model is not loaded, let alone used
+            self.verifier = None
+            self.models["grasp_verify"] = "not used: scripted verify chosen (no model needed)"
         self.grab_model = attempt("handoff_grab", lambda f: vision.Classifier(infer.load(f)))
         for name, model in (("grasp_verify", self.verifier), ("handoff_grab", self.grab_model)):
             if model is not None and model.gripper_box != dict(self.cfg.gripper_box):
@@ -377,6 +381,30 @@ class Brain:
                              {"id": "scripted-cup", "name": "Scripted cup (straight in, no model)",
                               "cameras": ["wrist"]}, *found, *hybrids],
                 "current": current, "switching": self.switching_policy}
+
+    def verify_modes(self) -> dict:
+        """The Verify choices for the UI: the scripted check (no model) or the trained grasp_verify model."""
+        return {"options": [{"id": "scripted", "name": "Scripted verify (gripper box white, no model)"},
+                            {"id": "model", "name": "Trained verify model (trained on a cube)"}],
+                "current": self.cfg.verify.mode, "status": self.models.get("grasp_verify", "")}
+
+    def use_verify_mode(self, choice: str) -> None:
+        """Verify with the scripted check or the model from now on. Blocks while the model loads: call it from a
+        thread. Only in Idle or Safe Stop."""
+        if self.state not in ("IDLE", "SAFE_STOP"):
+            raise RuntimeError("choose the verify method in Idle or Safe Stop")
+        if choice not in ("scripted", "model"):
+            raise ValueError(f"unknown verify method {choice!r}")
+        self.cfg.verify["mode"] = choice
+        if choice == "scripted":
+            self.verifier = None
+            self.models["grasp_verify"] = "not used: scripted verify chosen (no model needed)"
+        else:
+            self.verifier = self._load_model("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
+            if self.verifier is not None and self.verifier.gripper_box != dict(self.cfg.gripper_box):
+                trained_on = self.verifier.gripper_box or "the whole picture"
+                self.models["grasp_verify"] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
+        self.say(f"verify is now the {'scripted check' if choice == 'scripted' else 'trained model'}")
 
     def use_grasp_policy(self, choice: str) -> None:
         """Grasp with this policy folder, this policy then the scripted grasp ("hybrid:" + folder), or
@@ -2040,32 +2068,43 @@ class Brain:
         cfg = self.cfg.verify
         self.detail = "Lifting the cup in front of the wrist camera to check the grasp."
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"], gripper=False))
-        if self.verifier is None:
+        scripted = cfg.mode == "scripted"
+        if not scripted and self.verifier is None:
             self.detail = ("Grasp-verification model not trained yet: is the yogurt in the gripper? "
                            "Press Held or Not held.")
             while (held := self.take("held")) is None:
                 await asyncio.sleep(0.1)
             p = 1.0 if held else 0.0
         else:
-            scores, started = [], time.monotonic()
+            # scripted: no model at all. A cup in the jaws fills the gripper box with white (the model was trained on
+            # a cube and scores cups 0.1-0.5), and the jaws stopped part-shut. model: P(held) from grasp_verify.
+            scores, whites, started = [], [], time.monotonic()
             while time.monotonic() - started < cfg.window_s:
                 if (frame := self.wrist.read()) is not None:
-                    scores.append(await asyncio.to_thread(self.verifier.prob, frame))
-                    self.view["held_p"] = sum(scores) / len(scores)
+                    if scripted:
+                        x1, y1, x2, y2 = vision.gripper_box_pixels(frame.shape[1], frame.shape[0], self.cfg.gripper_box)
+                        whites.append(white_fraction(frame[y1:y2, x1:x2], 0.0, 0.0, cfg.white_level, cfg.white_spread))
+                        self.view["held_p"] = sum(whites) / len(whites)
+                    else:
+                        scores.append(await asyncio.to_thread(self.verifier.prob, frame))
+                        self.view["held_p"] = sum(scores) / len(scores)
                 await asyncio.sleep(0.05)
-            p = sum(scores) / len(scores) if scores else 0.0
-            held = p >= cfg.threshold
+            seen = whites if scripted else scores
+            p = sum(seen) / len(seen) if seen else 0.0
+            need = cfg.white_box if scripted else cfg.threshold
+            held = p >= need and (not scripted or self.arm.pos["gripper"] <= self.cfg.cups.held_pct[1])
+        what, need = ("gripper box white", cfg.white_box) if scripted else ("P(held)", cfg.threshold)
         gripper = self.arm.pos["gripper"]
         if self.autopilot.enabled or self.request.autopilot:
             # Two judges; verify.autopilot_judge picks which one decides, and each attempt records both.
             # gripper: lifted to the Verify pose, the gripper itself tells: stopped part-closed (5-17 %) = something is
             # between the jaws; closed (~1 %) = nothing. model: P(held) from grasp_verify on the gripper box.
             gripper_says, model_says = 5.0 <= gripper <= 17.0, held
-            judge = "model" if cfg.get("autopilot_judge", "gripper") == "model" and self.verifier is not None \
-                else "gripper"
+            judge = "model" if cfg.get("autopilot_judge", "gripper") == "model" and (
+                scripted or self.verifier is not None) else "gripper"
             held = model_says if judge == "model" else gripper_says
             if gripper_says != model_says:
-                self.say(f"verify judges disagree: P(held) = {p:.2f} says {'held' if model_says else 'empty'}, "
+                self.say(f"verify judges disagree: {what} = {p:.2f} says {'held' if model_says else 'empty'}, "
                          f"gripper at {gripper:.0f}% says {'held' if gripper_says else 'empty'} - {judge} decides")
             if self.recorder is not None:
                 self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1), judge=judge,
@@ -2073,10 +2112,10 @@ class Brain:
         elif self.recorder is not None:
             self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1))
         if held:
-            self.say(f"yogurt is in the gripper (P(held) = {p:.2f})")
+            self.say(f"yogurt is in the gripper ({what} = {p:.2f})")
             return "PLACE" if self.autopilot.enabled or self.request.autopilot else "HANDOFF"
 
-        self.say(f"grasp failed (P(held) = {p:.2f}, need {cfg.threshold:.2f}) - looking for the cup again")
+        self.say(f"grasp failed ({what} = {p:.2f}, need {need:.2f}) - looking for the cup again")
         return "CHECK"
 
     async def _verify_cup(self) -> str:

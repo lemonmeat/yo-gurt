@@ -169,7 +169,8 @@ class Arm:
         self.speed = cfg.arm.speed_dps
         self.roll_lock: float | None = None    # wrist_roll held here (lock_roll)
         self.pitch_lock: float | None = None   # shoulder_lift + elbow_flex + wrist_flex held here (lock_pitch)
-        self._path_speed = 0.0                 # deg/s of the leading joint while carrying (the acceleration ramp)
+        self._path_speed = 0.0                 # deg/s of the leading joint while carrying or gliding (the ramp)
+        self.glide = False                     # a goto() without a cup is under way: one smooth, ramped path (_step)
         self.health: dict[str, dict] = {}
         self.port: str | None = None
         self._lock = threading.Lock()
@@ -272,14 +273,20 @@ class Arm:
 
     def set_target(self, pose: dict[str, float], speed: float | None = None) -> None:
         """Head for pose (any subset of joints) at speed deg/s. Returns immediately. With a lock on, the locked
-        joints are worked out here (_locked), and a pose the cup cannot be kept level in raises ArmError."""
+        joints are worked out here (_locked), and a pose the cup cannot be kept level in raises ArmError. Streamed
+        targets (a policy's actions, teleoperation) never glide: only goto() asks for that."""
         with self._lock:
+            self.glide = False
             self.target.update(self._locked(pose))
             self.speed = min(speed or self.settings.speed_dps, self.settings.max_speed_dps)
 
     async def goto(self, pose: dict[str, float], speed: float | None = None,
-                   close_enough_deg: float | None = None) -> None:
+                   close_enough_deg: float | None = None, glide: bool | None = None) -> None:
         """Move to pose and wait until the arm is there. Raises ArmError if it cannot get there.
+
+        glide: without a cup the joints move as one smooth path (leading joint at `speed`, ramping up and down at
+        arm.glide_accel_dps2), not each at full speed from the first instant and stopping dead; holding a cup that is
+        always so, gentler (carry_speed_dps, carry_accel_dps2). Default: glide when no cup is held.
 
         close_enough_deg: half a second after the command has arrived, every joint this near is good enough (a
         stretched-out arm sags a few degrees short of a lift, and would otherwise stand still until the deadline).
@@ -290,6 +297,14 @@ class Arm:
         if close_enough_deg is None and self.carrying:
             close_enough_deg = self.settings.carry_tolerance_deg
         self.set_target(pose, speed)
+        self.glide = not self.carrying if glide is None else glide
+        try:
+            await self._wait_for(pose, close_enough_deg)
+        finally:
+            self.glide = False
+
+    async def _wait_for(self, pose: dict[str, float], close_enough_deg: float | None) -> None:
+        """The waiting half of goto()."""
         with self._lock:
             goal = self._locked(pose)
         travel = max((abs(goal[j] - self.pos[j]) for j in goal), default=0.0)
@@ -354,19 +369,23 @@ class Arm:
     def _step(self, dt: float) -> None:
         """Advance the commanded position one tick toward the target, inside every safety bound."""
         carrying, flex_before = self.carrying, self.cmd["wrist_flex"]
-        if carrying:
+        smooth = carrying or self.glide
+        if smooth:
             # One straight line in joint space for the whole body, the leading joint at a speed that ramps up and
             # down (never faster than it can still stop by the target), so every joint arrives at the same moment.
             deltas = {j: self.target[j] - self.cmd[j] for j in BODY}
             left = max(abs(d) for d in deltas.values())
-            speed, accel = min(self.speed, self.settings.carry_speed_dps), self.settings.carry_accel_dps2
+            if carrying:
+                speed, accel = min(self.speed, self.settings.carry_speed_dps), self.settings.carry_accel_dps2
+            else:
+                speed, accel = self.speed, self.settings.glide_accel_dps2
             self._path_speed = min(speed, self._path_speed + accel * dt, (2 * accel * left) ** 0.5)
             share = min(1.0, self._path_speed * dt / left) if left > 1e-6 else 1.0
         else:
             self._path_speed = 0.0
         for joint in JOINTS:
             delta = self.target[joint] - self.cmd[joint]
-            if carrying and joint != "gripper":
+            if smooth and joint != "gripper":
                 cmd = self.cmd[joint] + delta * share
             else:
                 max_step = (self.settings.gripper_speed if joint == "gripper" else self.speed) * dt
