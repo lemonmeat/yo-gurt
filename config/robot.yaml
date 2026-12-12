@@ -100,8 +100,9 @@ pour:
   duration_s: 20          # act: the most the pour policy may take to tip the cup
   order: [coffee, chocolate, milk, sugar]   # pouring order
   carry_height_m: 0.20    # carried this high, above the other cups
-  height_m: 0.18          # held this high over the target cup to pour
+  height_m: 0.205         # held this high over the target cup to pour (0.18 hit the target cup, 2026-12-12)
   reach_m: null           # how far out the target cup stands; null: as far out as the cup being poured stood
+  reach_offset_m: 0.08    # ... and this much further than that (it stopped about 8 cm short, 2026-12-12)
   pan_offset_deg: 0       # scripted: turn this much past the target cup, so the cup's lip, not the gripper, is over
                           # it. act: not used, Carry stops right over the target cup, where pour takes start;
                           # pour takes record the pan relative to that start, and the policy sees its start as 0

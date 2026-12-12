@@ -2177,6 +2177,7 @@ class Brain:
             return "PUT_BACK"
         reach = p.reach_m or (kinematics.plane(request.grasp_pose)[0] if request.grasp_pose
                               else kinematics.plane(self.arm.pos)[0])
+        reach += p.reach_offset_m
         # The pour policy learnt its moves from right over the target cup, where its takes start (pan 0 in them).
         pan = self.scene.pans[request.plan.target] + (p.pan_offset_deg if self.pour_policy is None else 0.0)
         self.talk("adding", level="" if level == "normal" else ("a little" if level == "little" else "lots of"),
