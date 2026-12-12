@@ -363,7 +363,8 @@ def test_full_request_then_safe_stop_and_kill(monkeypatch):
             await reach(brain, state)
         r = brain.request
         assert brain.scene.cups == ["milk", "coffee", "unknown"] and r.plan.target == 2 and r.attempts == 2
-        assert brain.arm.pitch_lock is not None and brain.arm.cmd["shoulder_pan"] == pytest.approx(30.0, abs=0.5)
+        over_target = 30.0 + brain.cfg.pour.pan_offset_deg   # the target cup's pan, turned on so the lip is over it
+        assert brain.arm.pitch_lock is not None and brain.arm.cmd["shoulder_pan"] == pytest.approx(over_target, abs=0.5)
         # Safe Stop while the cup is tipped turns it back upright; resumed, the coffee is not poured again.
         for _ in range(100):
             if abs(brain.arm.cmd["wrist_roll"] - r.roll0) > 50:
