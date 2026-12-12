@@ -12,6 +12,8 @@ arm:
   limit_margin_deg: 3     # stay this far inside the calibrated joint range
   max_lead_deg: 15        # the command may lead the measured position by at most this much
   tolerance_deg: 3        # "arrived" when every joint is this close
+  carry_tolerance_deg: 8  # ... while a cup is held, half a second after the command arrives: the shoulder sags 5-6°
+                          # under its weight (Verify went to Safe Stop on "did not reach its target", 2026-12-12)
   max_temp_c: 62          # release torque if any servo gets this hot
   max_temp_reads: 3       # ... on this many health reads in a row (one a second): one bad reading is not a fault
 

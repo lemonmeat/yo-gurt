@@ -315,6 +315,23 @@ def test_scripted_grasp_keeps_the_cube_when_the_jaws_hide_it(monkeypatch, sag):
     asyncio.run(scenario())
 
 
+def test_a_shoulder_sagging_under_a_held_cup_still_counts_as_arrived(monkeypatch):
+    """Lifting a held cup, the shoulder stops 5.6° short (Verify, 2026-12-12): not "did not reach its target"."""
+    async def scenario():
+        arm = make_brain(monkeypatch).arm
+        read = arm.bus.read_positions
+
+        def sagging():
+            pos = read()
+            return {**pos, "shoulder_lift": pos["shoulder_lift"] + 5.6}
+
+        arm.bus.read_positions = sagging
+        arm.lock_pitch(arm.pitch())   # holding a cup
+        await arm.goto({"shoulder_lift": arm.pos["shoulder_lift"] + 10.0}, 100.0)
+
+    asyncio.run(scenario())
+
+
 def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():
     order = ["coffee", "chocolate", "milk", "sugar"]
     latte = {"coffee": "little", "milk": "lots", "chocolate": "none", "sugar": "none"}

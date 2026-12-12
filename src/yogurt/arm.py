@@ -282,9 +282,13 @@ class Arm:
         """Move to pose and wait until the arm is there. Raises ArmError if it cannot get there.
 
         close_enough_deg: half a second after the command has arrived, every joint this near is good enough (a
-        stretched-out arm sags a few degrees short of a lift, and would otherwise stand still until the deadline)."""
+        stretched-out arm sags a few degrees short of a lift, and would otherwise stand still until the deadline).
+        Holding a cup (a roll or pitch lock) it is arm.carry_tolerance_deg unless given: the shoulder sags 5-6° under
+        the cup's weight, and Safe Stop on "did not reach its target" at every lift of it."""
         if not (self.connected and self.torque):
             raise ArmError(self.fault or "arm servos are released")
+        if close_enough_deg is None and self.carrying:
+            close_enough_deg = self.settings.carry_tolerance_deg
         self.set_target(pose, speed)
         with self._lock:
             goal = self._locked(pose)
