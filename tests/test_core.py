@@ -332,6 +332,28 @@ def test_a_shoulder_sagging_under_a_held_cup_still_counts_as_arrived(monkeypatch
     asyncio.run(scenario())
 
 
+def test_handoff_holds_still_until_the_hand_has_pulled_the_cup_away(monkeypatch):
+    """After the gripper opens, the arm keeps the handoff pose while P(grabbed) is high (the person has the cup), and
+    only retracts once it has been low for clear_s; at most clear_timeout_s."""
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.wrist = TickingCamera()
+        cfg = brain.cfg.handoff
+        cfg.update(clear_s=0.3, clear_timeout_s=5.0)
+        began, hand_away_at = time.monotonic(), 1.0   # the hand pulls the cup away 1 s in
+        brain.grab_model = SimpleNamespace(prob=lambda frame: 0.9 if time.monotonic() - began < hand_away_at else 0.1)
+        await brain._hold_until_hand_away(cfg)
+        waited = time.monotonic() - began
+        assert hand_away_at + cfg.clear_s <= waited < 2.0, waited
+        brain.grab_model = SimpleNamespace(prob=lambda frame: 0.9)   # never pulled away: gives up, never hangs
+        cfg.clear_timeout_s = 0.5
+        began = time.monotonic()
+        await brain._hold_until_hand_away(cfg)
+        assert 0.5 <= time.monotonic() - began < 1.5
+
+    asyncio.run(scenario())
+
+
 def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():
     order = ["coffee", "chocolate", "milk", "sugar"]
     latte = {"coffee": "little", "milk": "lots", "chocolate": "none", "sugar": "none"}

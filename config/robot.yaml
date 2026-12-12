@@ -99,7 +99,8 @@ pour:
   task: Pour into the cup.   # task string stored with pour demonstrations
   duration_s: 20          # act: the most the pour policy may take to tip the cup
   order: [coffee, chocolate, milk, sugar]   # pouring order
-  carry_height_m: 0.20    # carried this high, above the other cups
+  carry_height_m: 0.26    # carried this high, above the other cups (0.20 knocked them over, 2026-12-12; 0.26 is
+                          # within reach of the wrist at every cup distance from 20 to 40 cm)
   height_m: 0.205         # held this high over the target cup to pour (0.18 hit the target cup, 2026-12-12)
   reach_m: null           # how far out the target cup stands; null: how far out the cup being poured stood
   centre_ahead_m: 0.04    # ... plus this: the jaws close on a cup's near side, so its centre (what the lip goes over)
@@ -146,6 +147,8 @@ grasp:
   fps: 30
   duration_s: 25          # how long the ACT policy runs before Verify (each re-plan pauses ~3-4 s on the Pi CPU)
   closed_below: 50        # gripper % under which the hand counts as closed around the cup (squeeze_pct is 45)
+  release_pct: 70         # letting go of a cup (putting it down): open this wide, the jaws clear it (not the survey
+                          # pose's 35 %, a cube's size, which left the cup in the jaws)
   # ACT steps run from each predicted chunk before it looks again (each <= its chunk_size). A list
   # shrinks with each re-plan: long moves while the cup is far, shorter ones (more looks) near it;
   # the last value repeats. A single number keeps one step count throughout.
@@ -228,6 +231,8 @@ grasp:
     sag_gain: 3.0           # per second: the height and angle sent are raised by this times what the servos report
                             # short of the straight line (stretched out the arm sags: 4 cm low and 8° tipped down
                             # 18 cm in, measured 2026-12-12)
+    pose_speed_dps: 120     # joint speed into the grasp pose: no cup in the jaws, so fast (the arm limits its
+                            # acceleration only while it holds a cup, Arm.carrying)
     speed_mps: 0.03         # how fast the jaw tips move in (m/s)
     speed_dps: 60           # most any joint is sent at while moving in
     max_travel_m: 0.20      # farthest in from the start position: no white by then, the cup is not there (Check)
@@ -279,7 +284,13 @@ verify:
 
 handoff:
   timeout_s: 15           # nobody takes it -> put it back
+  lift_height_m: 0.28     # the drink is lifted this high, level, before it is turned to the person (cups were knocked
+                          # over below that, 2026-12-12)
   threshold: 0.6          # P(grabbed) needed ...
   hold_s: 0.4             # ... for this long before letting go
-  release_wait_s: 1.5     # keep still after opening, so the cup is clear before retracting
+  release_pct: 100        # opened fully when it is taken: the handoff pose was taught for a cube, a cup is wider
+  release_wait_s: 1.5     # keep still after opening, so the jaws are clear (all the wait with no hand-off model)
+  clear_s: 0.5            # then hold the pose until P(grabbed) has been under threshold this long (the hand has
+                          # pulled the cup away), so retracting never knocks it out of the person's hand ...
+  clear_timeout_s: 10     # ... but no longer than this
   max_face_shift_deg: 30  # if the target's own face is not in view, the nearest face this close to where they were

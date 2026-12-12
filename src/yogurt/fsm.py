@@ -1674,10 +1674,11 @@ class Brain:
         # within the grasp pose's reach all the way, and come down on it last).
         back = self.arm.clamp({"shoulder_lift": min(c.shoulder_back_deg, start["shoulder_lift"])})["shoulder_lift"]
         self.detail = "Scripted cup grasp: shoulder back, then elbow and wrist, then the shoulder to the grasp pose."
+        fast = c.pose_speed_dps   # no cup in the jaws: no need to go gently
         await self.arm.goto({"shoulder_pan": start["shoulder_pan"], "gripper": start["gripper"],
-                             "shoulder_lift": back})
-        await self.arm.goto({j: start[j] for j in ("elbow_flex", "wrist_flex")})
-        await self.arm.goto({"shoulder_lift": start["shoulder_lift"]})
+                             "shoulder_lift": back}, fast)
+        await self.arm.goto({j: start[j] for j in ("elbow_flex", "wrist_flex")}, fast)
+        await self.arm.goto({"shoulder_lift": start["shoulder_lift"]}, fast)
         self.say(f"at the grasp pose, the base {c.pan_offset_deg:+.0f}° from where the cup was centred")
         outcome = await self._cup_advance(c, start)
         if outcome == "back":
@@ -2112,7 +2113,7 @@ class Brain:
             return "CARRY" if request.step < len(request.plan.pours) else "HANDOFF"
         self.say(f"grasp failed ({how}) - letting go and looking again")
         request.grasp_pose = None
-        await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         self.arm.lock_pitch(None)
         await self._back_off()
         return "CHECK"
@@ -2261,7 +2262,7 @@ class Brain:
         reach, height, _ = kinematics.plane(request.grasp_pose)
         await self._move_cup(request.grasp_pose["shoulder_pan"], reach, height, "Putting the cup back",
                              final=request.grasp_pose)
-        await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         await self._back_off()
         request.grasp_pose, request.attempts, request.centre_failures = None, 0, 0
         if request.step >= len(request.plan.pours):   # the drink itself, which nobody took
@@ -2298,8 +2299,16 @@ class Brain:
         self.detail = f"Turning to the {role} ({self._person_name(target)}), then reaching out."
         if self.arm.carrying:   # up clear of the other cups first, level
             reach, height, _ = kinematics.plane(self.arm.pos)
-            await self._move_cup(self.arm.pos["shoulder_pan"], reach, max(height, self.cfg.pour.carry_height_m),
-                                 "Lifting the drink")
+            # As high as cfg.lift_height_m, or as high as the wrist can hold the cup level at this distance and tilt
+            # (a cup grasped from steeply above cannot be taken that high), in steps of 2 cm down to where it is.
+            lifts = [h for h in np.arange(cfg.lift_height_m, height, -0.02)] + [height]
+            for k, lift in enumerate(lifts):
+                try:
+                    await self._move_cup(self.arm.pos["shoulder_pan"], reach, float(lift), "Lifting the drink")
+                    break
+                except ArmError as e:
+                    if k == len(lifts) - 1 or not str(e).startswith("cannot carry the cup level"):
+                        raise
         await self.arm.goto({"shoulder_pan": pan})
         await self.arm.goto(self.pose("handoff", pan=pan, gripper=False))
         self.talk("offer_other" if request.target_role == "other" else "offer_requester", drink=self._drink_words())
@@ -2328,8 +2337,9 @@ class Brain:
             if taken:
                 self.say("the cup was taken - letting go")
                 self.talk("taken")
-                await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+                await self.arm.goto({"gripper": cfg.release_pct})
                 await asyncio.sleep(cfg.release_wait_s)
+                await self._hold_until_hand_away(cfg)
                 self.arm.lock_pitch(None)
                 self.arm.lock_roll(None)
                 return "RETURN"
@@ -2338,6 +2348,24 @@ class Brain:
         # Without the grasp pose it cannot be put back (_put_back holds it in Safe Stop): ask once more instead.
         self.talk("not_taken" if request.grasp_pose is not None else "remind")
         return await self._put_back()
+
+    async def _hold_until_hand_away(self, cfg) -> None:
+        """After letting go in Handoff: keep the pose until the hand has pulled the cup away (P(grabbed) under the
+        threshold for cfg.clear_s), at most cfg.clear_timeout_s, so retracting never knocks the cup out of the person's
+        hand. Without a hand-off model there is nothing to check: release_wait_s was all the wait."""
+        if self.grab_model is None:
+            return
+        began, below = time.monotonic(), None
+        while (now := time.monotonic()) - began < cfg.clear_timeout_s:
+            if (frame := self.wrist.read()) is not None:
+                p = await asyncio.to_thread(self.grab_model.prob, frame)
+                self.view["grab_p"] = p
+                below = (below or now) if p < cfg.threshold else None
+                self.detail = f"Cup let go: holding still until the hand pulls it away (P(grabbed) = {p:.2f})."
+                if below is not None and now - below >= cfg.clear_s:
+                    return
+            await asyncio.sleep(0.05)
+        self.say(f"the cup is still held after {cfg.clear_timeout_s:.0f} s - retracting anyway")
 
     async def _put_back_free(self) -> str:
         request = self.request
@@ -2349,7 +2377,7 @@ class Brain:
         self.detail = "Carrying the yogurt back to where it was picked up."
         await self.arm.goto(self.pose("survey", pan=pan, gripper=False))
         await self.arm.goto({j: request.grasp_pose[j] for j in BODY})
-        await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         await self._lift_clear()
         await self.arm.goto(self.pose("survey", pan=pan))
         self.say("yogurt is back where it was")
@@ -2374,7 +2402,7 @@ class Brain:
             self._attempt_done(False, ended_in="RECOVER")
         self.say(f"recovering from a move that fell short ({self._recoveries} of 3 allowed in a row)")
         self.detail = "Recovering: opening the gripper and lifting clear."
-        await self.arm.goto({"gripper": self.cfg.poses.survey.gripper})
+        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         await self._lift_clear()
         await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
         return "IDLE"
