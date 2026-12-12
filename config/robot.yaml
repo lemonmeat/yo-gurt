@@ -215,11 +215,18 @@ grasp:
     pan_offset_deg: -5      # base turned this far from where Check centred the cup (negative: the cup moves right
                             # in the picture). Only the grasp pose's shoulder_lift, elbow_flex, wrist_flex and
                             # gripper are used: not its pan, not its roll
+    shoulder_overshoot_deg: 10   # going into the grasp pose the shoulder first goes this far past its value, so the
+                            # elbow and wrist fold in nearer the body, then back. Cut down to what keeps the tips
+                            # above min_tip_m (forward, the tips go lower): the table is about 1.5 cm up
+    min_tip_m: 0.02         # the jaw tips never go lower than this (height above the base)
+    sag_gain: 3.0           # per second: the height and angle sent are raised by this times what the servos report
+                            # short of the straight line (stretched out the arm sags: 4 cm low and 8° tipped down
+                            # 18 cm in, measured 2026-12-12)
     speed_mps: 0.03         # how fast the jaw tips move in (m/s)
     speed_dps: 60           # most any joint is sent at while moving in
     max_travel_m: 0.20      # farthest in from the start position: no white by then, the cup is not there (Check)
     timeout_s: 30           # longest the way in takes
-    blocked_deg: 8          # a joint this far from where it was sent for blocked_s: something is in the way -> close
+    blocked_deg: 10         # a joint this far from where it was sent for blocked_s: something is in the way -> close
     blocked_s: 1.0
     final_push_m: 0.0       # once it is white, push the open jaws this much further in before closing
     white:

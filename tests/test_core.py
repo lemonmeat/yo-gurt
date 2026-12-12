@@ -543,12 +543,20 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
     async def scenario():
         brain = make_brain(monkeypatch)
         brain.cfg.grasp["mode"] = "scripted-cup"
-        brain.cfg.grasp.cup.update(speed_mps=0.3)
+        brain.cfg.grasp.cup.update(speed_mps=0.05, shoulder_overshoot_deg=4, min_tip_m=0.0)
+        read = brain.arm.bus.read_positions
+
+        def sagging_servos():   # the real arm, stretched out, sags: 4 cm low and tipped down (12 cm in here, not 18)
+            pos = read()
+            sag = min(max((kinematics.plane(pos)[0] - reach0) / 0.12, 0.0), 1.5)
+            return {**pos, "shoulder_lift": pos["shoulder_lift"] + 4 * sag, "elbow_flex": pos["elbow_flex"] + 2.5 * sag}
+
+        brain.arm.bus.read_positions = sagging_servos
         moves, goto = [], brain.arm.goto
 
         async def recording_goto(pose, *args, **kwargs):
             if brain.state == "GRASP" and not any("is white" in e["message"] for e in brain.events):
-                moves.append(set(pose))
+                moves.append(dict(pose))
             await goto(pose, *args, **kwargs)
 
         brain.arm.goto = recording_goto
@@ -562,7 +570,7 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
                 lined_up, white_now = any("at the grasp pose" in m for m in said), any("is white" in m for m in said)
                 if brain.state == "GRASP" and lined_up and not white_now:
                     seen.append((reach, height, pitch, brain.arm.pos["shoulder_pan"]))
-                white = reach >= reach0 + 0.06 and brain.state == "GRASP"
+                white = reach >= reach0 + 0.12 and brain.state == "GRASP"
                 return np.full((360, 640, 3), 255 if white else 0, np.uint8)
 
         class Detector:
@@ -579,11 +587,18 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
             await asyncio.sleep(0.02)
         assert brain.state == "VERIFY", [e["message"] for e in brain.events][-4:]
         moving = [s for s in seen if s[0] > reach0 + 0.03]   # the simulated servos need a moment to catch up first
-        assert moving and max(s[0] for s in moving) < reach0 + 0.12, "it did not stop soon after the picture went white"
-        assert all(abs(s[1] - height0) < 0.01 and abs(s[2] - pitch0) < 1.5 for s in moving), moving[:3]
+        assert moving and max(s[0] for s in moving) < reach0 + 0.18, "it did not stop soon after the picture went white"
+        # The sag grows as it goes in and the correction needs a moment to catch up: near the line all along, on it
+        # once settled (uncorrected, 12 cm in it is 2-3 cm low and 6° tipped down).
+        assert all(abs(s[1] - height0) < 0.03 and abs(s[2] - pitch0) < 8.0 for s in moving), moving[:3]
+        tail = moving[len(moving) * 2 // 3:]
+        assert all(abs(s[1] - height0) < 0.012 and abs(s[2] - pitch0) < 2.5 for s in tail), tail[:3]
         assert all(abs(s[3] - (brain.request.yogurt_pan - 5)) < 0.7 for s in moving), "the base is not 5° left"
         assert any("is white" in e["message"] for e in brain.events)
-        assert moves[:2] == [{"shoulder_pan", "shoulder_lift", "gripper"}, {"elbow_flex", "wrist_flex"}], moves[:3]
+        assert [set(m) for m in moves[:3]] == [{"shoulder_pan", "shoulder_lift", "gripper"},
+                                                {"elbow_flex", "wrist_flex"}, {"shoulder_lift"}], moves[:4]
+        assert moves[0]["shoulder_lift"] == pytest.approx(start["shoulder_lift"] + 4)   # past its grasp value first
+        assert moves[2]["shoulder_lift"] == pytest.approx(start["shoulder_lift"])      # then onto it
         runner.cancel()
 
     asyncio.run(scenario())

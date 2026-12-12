@@ -1667,27 +1667,52 @@ class Brain:
         self.view.pop("jaws_y", None)
         start = self.pose("grasp", pan=self.arm.pos["shoulder_pan"] + c.pan_offset_deg)
         start.pop("wrist_roll")   # whatever it is now (survey's, kept by Check)
-        # The shoulder first (with the turn and the jaws opening), then the elbow and wrist together: swinging all
-        # three out at once sweeps the jaws outwards across the table, into a cup nearer than the target.
+        # The shoulder first (with the turn and the jaws opening), a little past its grasp value so the elbow and wrist
+        # fold in nearer the body, then the elbow and wrist together, then the shoulder back to its grasp value:
+        # swinging all three out at once sweeps the jaws outwards across the table, into a cup nearer than the target.
+        over = self._cup_overshoot(c, start)
         self.detail = "Scripted cup grasp: shoulder first, then elbow and wrist, to the grasp pose."
-        await self.arm.goto({j: start[j] for j in ("shoulder_pan", "shoulder_lift", "gripper")})
+        await self.arm.goto({"shoulder_pan": start["shoulder_pan"], "gripper": start["gripper"],
+                             "shoulder_lift": start["shoulder_lift"] + over})
         await self.arm.goto({j: start[j] for j in ("elbow_flex", "wrist_flex")})
+        if over > 0:
+            await self.arm.goto({"shoulder_lift": start["shoulder_lift"]})
         self.say(f"at the grasp pose, the base {c.pan_offset_deg:+.0f}° from where the cup was centred")
         outcome = await self._cup_advance(c, start)
         if outcome == "back":
             return await self._cup_retreat("the cup was not reached going straight in")
         return await self._close_and_lift(by_operator=True, push_m=c.final_push_m)
 
+    def _cup_overshoot(self, c, start: dict[str, float]) -> float:
+        """How far past its grasp value the shoulder goes first (degrees, at most grasp.cup.shoulder_overshoot_deg):
+        the most that keeps the jaw tips above grasp.cup.min_tip_m on all three moves into the grasp pose, from where
+        the arm is now (the shoulder forward lowers the tips as the forearm folds in). 0 when none does."""
+        here, top = dict(self.arm.pos), self.arm.limits["shoulder_lift"][1] - 1
+        for over in range(int(c.shoulder_overshoot_deg), 0, -1):
+            if start["shoulder_lift"] + over > top:
+                continue
+            a = {**here, "shoulder_lift": start["shoulder_lift"] + over}
+            b = {**a, "elbow_flex": start["elbow_flex"], "wrist_flex": start["wrist_flex"]}
+            end = {**b, "shoulder_lift": start["shoulder_lift"]}
+            lowest = min(kinematics.plane({j: p[j] + (q[j] - p[j]) * t / 20 for j in kinematics.ARM})[1]
+                         for p, q in ((here, a), (a, b), (b, end)) for t in range(21))
+            if lowest >= c.min_tip_m:
+                return float(over)
+        return 0.0
+
     async def _cup_advance(self, c, start: dict[str, float]) -> str:
         """Move the jaw tips straight in from `start`: reach grows at c.speed_mps while height and gripper angle stay
         what they are there, so shoulder_lift, elbow_flex and wrist_flex all move together (kinematics.solve); the
-        base stays where it is. Ends when the picture is white ("close"), the arm is blocked ("close"), or the
+        base stays where it is. Stretched out, the arm sags under its own weight (lower, tipped further down than
+        sent), so the height and angle sent are corrected by what the servos report (grasp.cup.sag_gain). Ends when
+        the picture is white ("close"), the arm is blocked ("close"), or the
         cup was not reached (max_travel_m, timeout_s, a joint limit: "back"). The operator's Grasp done ends it too."""
         w, arm = c.white, self.arm
         reach0, height, pitch = kinematics.plane(start)
         reach, joints = reach0, {**arm.pos, **start}
         body = list(kinematics.ARM)
         white_frames, last_stamp, blocked_since = 0, None, None
+        fix_h = fix_p = 0.0   # what the height and the angle sent are raised by, to cancel the sag
         began = last = time.monotonic()
         period = 1 / 30   # short steps: the joints move one after another within a step, so the path stays straight
         while True:
@@ -1725,15 +1750,19 @@ class Brain:
                 self.say(f"no white after {(reach - reach0) * 100:.0f} cm and {now - began:.0f} s - the cup is not "
                          "where it should be")
                 return "back"
+            _, seen_h, seen_p = kinematics.plane(arm.pos)
+            fix_h = min(max(fix_h + c.sag_gain * dt * (height - seen_h), -0.05), 0.05)
+            fix_p = min(max(fix_p + c.sag_gain * dt * (pitch - seen_p), -20.0), 20.0)
+            aim_h, aim_p = max(height + fix_h, c.min_tip_m), pitch + fix_p
             step = c.speed_mps * dt if reach - kinematics.plane(arm.cmd)[0] < 0.02 else 0.0   # not while it lags
-            pose = kinematics.solve(joints, reach + step, height, pitch)
+            pose = kinematics.solve(joints, reach + step, aim_h, aim_p)
             if pose is not None and step > 0:
                 # The joints must keep up with each other, or the path bends (height and angle drift): slow the
                 # advance down to what the fastest joint can do at 70% of c.speed_dps.
                 rate = max(abs(pose[j] - joints[j]) for j in pose) / dt
                 if rate > 0.7 * c.speed_dps:
                     step *= 0.7 * c.speed_dps / rate
-                    pose = kinematics.solve(joints, reach + step, height, pitch)
+                    pose = kinematics.solve(joints, reach + step, aim_h, aim_p)
             if pose is None or any(abs(arm.clamp(pose)[j] - pose[j]) > 0.01 for j in pose):
                 arm.hold()
                 self.say(f"the arm cannot go further than {(reach - reach0) * 100:.0f} cm in at this height")
