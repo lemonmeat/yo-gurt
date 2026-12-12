@@ -36,7 +36,7 @@ from .arm import BODY, Arm, ArmError
 from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .cupmap import CupMap
-from .grasp import HeldRule, Look, Start, progress, servo_step
+from .grasp import HeldRule, Look, Start, progress, servo_step, white_fraction
 from .parse import Command, Layout, Plan, amounts, models_for, parse_command, parse_layout, plan_recipe
 from .talk import Talker, addressed
 
@@ -57,6 +57,7 @@ def policy_name(folder: str) -> str:
 
 
 HYBRID = "hybrid:"   # the grasp picker's id for a policy folder used in the hybrid grasp: "hybrid:" + folder
+SCRIPTED = {"scripted": "the scripted grasp", "scripted-cup": "the scripted cup grasp (straight in)"}   # no model
 
 STATES = ["IDLE", "LISTEN", "PARSE", "ASK", "SURVEY", "CHECK", "GRASP", "VERIFY", "CARRY", "POUR", "PUT_BACK",
           "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP", "KILLED"]
@@ -223,11 +224,12 @@ class Brain:
             self.policy = attempt("act_grasp", grasp_policy)
             if self.policy is not None:
                 self.models["act_grasp"] = self._policy_status(paths.act_grasp)
-        elif self.cfg.grasp.mode == "scripted":
+        elif self.cfg.grasp.mode in SCRIPTED:
             self.policy = None
-            self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
+            self.models["act_grasp"] = f"not loaded: grasp.mode is {self.cfg.grasp.mode} (no model needed)"
         else:
-            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted or hybrid")
+            raise ValueError(f"grasp.mode is {self.cfg.grasp.mode!r}: it must be act, scripted, scripted-cup or "
+                             "hybrid")
         self.pour_policy = None
         if self.cfg.pour.mode == "act":
             self.pour_policy = attempt("act_pour", pour_policy)
@@ -368,11 +370,12 @@ class Brain:
             found.append({"id": folder, "name": policy_name(folder), "cameras": cameras})
         hybrids = [{**p, "id": HYBRID + p["id"], "name": f"{p['name']}, then the scripted grasp"} for p in found]
         mode = self.cfg.grasp.mode
-        current = ("scripted" if mode == "scripted"
+        current = (mode if mode in SCRIPTED
                    else ("hybrid:" if mode == "hybrid" else "")
                    + str(config.path(self.cfg.models.act_grasp).relative_to(config.ROOT)))
-        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]}, *found,
-                             *hybrids],
+        return {"policies": [{"id": "scripted", "name": "Scripted grasp (no model)", "cameras": ["wrist"]},
+                             {"id": "scripted-cup", "name": "Scripted cup (straight in, no model)",
+                              "cameras": ["wrist"]}, *found, *hybrids],
                 "current": current, "switching": self.switching_policy}
 
     def use_grasp_policy(self, choice: str) -> None:
@@ -388,10 +391,10 @@ class Brain:
             raise ValueError(f"unknown grasp model {choice!r}")
         self.switching_policy = True
         try:
-            if choice == "scripted":
-                self.cfg.grasp["mode"] = "scripted"
+            if choice in SCRIPTED:
+                self.cfg.grasp["mode"] = choice
                 self.policy = None
-                self.models["act_grasp"] = "not loaded: grasp.mode is scripted (no model needed)"
+                self.models["act_grasp"] = f"not loaded: grasp.mode is {choice} (no model needed)"
             else:
                 hybrid = choice.startswith(HYBRID)
                 folder = choice.removeprefix(HYBRID)
@@ -411,7 +414,7 @@ class Brain:
                         self.models["act_grasp"] = f"error loading {policy_name(folder)}: {e}"
                         raise
                 self.models["act_grasp"] = self._policy_status(folder)
-            self.say("grasp model is now " + ("the scripted grasp" if choice == "scripted" else
+            self.say("grasp model is now " + (SCRIPTED[choice] if choice in SCRIPTED else
                                               f"{policy_name(choice.removeprefix(HYBRID))}, then the scripted grasp"
                                               if choice.startswith(HYBRID) else policy_name(choice)))
         finally:
@@ -1362,16 +1365,16 @@ class Brain:
     async def _grasp(self) -> str:
         """Grasp; under the autopilot also record the attempt (autopilot.AttemptRecorder) and ease the grip after."""
         ap, cfg = self.autopilot, self.cfg.grasp
-        if not ap.enabled or self.session.open or (cfg.mode != "scripted" and self.policy is None):
+        if not ap.enabled or self.session.open or (cfg.mode not in SCRIPTED and self.policy is None):
             return await self._grasp_inner()
-        name = ("scripted" if cfg.mode == "scripted" else ("hybrid+" if cfg.mode == "hybrid" else "")
+        name = (cfg.mode if cfg.mode in SCRIPTED else ("hybrid+" if cfg.mode == "hybrid" else "")
                 + policy_name(self.cfg.models.act_grasp))
         self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
         self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
         self._held_rule_fired = False
         if (first := self.wrist.read()) is not None:
             rec.survey(first)
-        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in ("scripted", "hybrid") else None
+        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in (*SCRIPTED, "hybrid") else None
         try:
             following = await self._grasp_inner()
         except BaseException as e:
@@ -1457,6 +1460,8 @@ class Brain:
                 self.session.discard()  # never keep half an episode when the state is interrupted
         if cfg.mode == "scripted":
             return await self._scripted_grasp()
+        if cfg.mode == "scripted-cup":
+            return await self._cup_grasp()
         if self.policy is None:
             self.detail = ("No trained grasp policy (models/act_grasp). Record demonstrations and train one; "
                            "until then grasp by hand and press Grasp done.")
@@ -1651,8 +1656,128 @@ class Brain:
         self.say(f"the cube was not between the jaws after {s.max_steps} steps - looking for it again")
         return "CHECK"
 
-    async def _close_and_lift(self, by_operator: bool) -> str:
-        """The end of the scripted grasp: push the open jaws on around the cube, close them, lift."""
+    async def _cup_grasp(self) -> str:
+        """Grasp with grasp.mode: scripted-cup (grasp.cup). From the pose Check left the arm in (the cup centred on the
+        wrist camera's line): go to the start position, turn the base until the cup stands at grasp.cup.cup_x in the
+        picture, then move the jaw tips straight in at the start's height and gripper angle until the bottom-right of
+        the picture is white, then close and lift. Hands back to Check if the cup is not found or not reached."""
+        c = self.cfg.grasp.cup
+        self.view.pop("target", None)   # the cube approach's overlays are not this one's
+        self.view.pop("jaws_y", None)
+        start = {j: float(v) for j, v in c.start.items()}
+        self.detail = "Scripted cup grasp: going to the start position, jaws open."
+        await self.arm.goto(start)
+        if self.detector is not None and not await self._cup_pan(c):
+            return await self._cup_retreat("could not line the cup up at the start position")
+        outcome = await self._cup_advance(c, start)
+        if outcome == "back":
+            return await self._cup_retreat("the cup was not reached going straight in")
+        return await self._close_and_lift(by_operator=True, push_m=c.final_push_m)
+
+    async def _cup_pan(self, c) -> bool:
+        """Turn the base until the cup (of those in view, the one nearest where it should be) stands at cup_x across
+        the wrist picture. False if it cannot be seen or will not settle there."""
+        sign, lens, turns, misses = self.cfg.check.pan_sign, self.wrist_lens, 0, 0
+        while True:
+            await asyncio.sleep(0.2)   # let the picture settle after the last move
+            found = await self._detect()
+            if not found:
+                misses += 1
+                if misses >= 5:
+                    return False
+                continue
+            misses, width = 0, self.view["width"]
+            cup = min(found, key=lambda d: abs(d.centre[0] / width - c.cup_x))
+            off = cup.centre[0] / width - c.cup_x   # + = the cup is right of where it should be
+            if abs(off) <= c.pan_tolerance:
+                self.say(f"cup lined up for the jaws at pan {self.arm.pos['shoulder_pan']:+.1f}°")
+                return True
+            if turns >= c.pan_turns:
+                return False
+            turn = sign * (lens.bearing(cup.centre[0], width) - lens.bearing(c.cup_x * width, width))
+            turn = min(max(turn, -c.max_turn_deg), c.max_turn_deg)
+            self.detail = (f"Cup is {abs(off) * 100:.0f}% of the picture to the {'right' if off > 0 else 'left'} of "
+                           f"where the jaws want it: turning {turn:+.1f}°.")
+            await self.arm.goto({"shoulder_pan": self.arm.pos["shoulder_pan"] + turn})
+            turns += 1
+
+    async def _cup_advance(self, c, start: dict[str, float]) -> str:
+        """Move the jaw tips straight in from `start`: reach grows at c.speed_mps while height and gripper angle stay
+        what they are there, so shoulder_lift, elbow_flex and wrist_flex all move together (kinematics.solve); the
+        base stays where it is. Ends when the picture is white ("close"), the arm is blocked ("close"), or the
+        cup was not reached (max_travel_m, timeout_s, a joint limit: "back"). The operator's Grasp done ends it too."""
+        w, arm = c.white, self.arm
+        reach0, height, pitch = kinematics.plane(start)
+        reach, joints = reach0, {**arm.pos, **start}
+        body = list(kinematics.ARM)
+        white_frames, last_stamp, blocked_since = 0, None, None
+        began = last = time.monotonic()
+        period = 1 / 30   # short steps: the joints move one after another within a step, so the path stays straight
+        while True:
+            if self.take("grasped"):
+                self.say("operator says the gripper is around the cup")
+                return "close"
+            await asyncio.sleep(period)
+            if not (arm.connected and arm.torque):
+                raise ArmError(arm.fault or "arm servos were released during a move")
+            now = time.monotonic()
+            dt, last = min(now - last, 0.25), now
+            stamp = self.wrist.stamp
+            if stamp != last_stamp and (frame := self.wrist.read()) is not None:
+                last_stamp = stamp
+                corner = white_fraction(frame, w.region.x, w.region.y, w.level, w.spread)
+                whole = white_fraction(frame, 0.0, 0.0, w.level, w.spread)
+                white_frames = white_frames + 1 if corner >= w.bottom_right and whole >= w.whole else 0
+                self.detail = (f"Scripted cup grasp: {(reach - reach0) * 100:.0f} cm in, bottom right "
+                               f"{corner * 100:.0f}% white (needs {w.bottom_right * 100:.0f}%), picture "
+                               f"{whole * 100:.0f}% (needs {w.whole * 100:.0f}%).")
+                if white_frames >= w.frames:
+                    arm.hold()
+                    self.say(f"the picture is white {(reach - reach0) * 100:.0f} cm in (bottom right "
+                             f"{corner * 100:.0f}%) - the cup is between the jaws: closing")
+                    return "close"
+            off = max(abs(arm.pos[j] - arm.cmd[j]) for j in body)   # the servos are not where they were sent
+            blocked_since = (blocked_since or now) if off > c.blocked_deg else None
+            if blocked_since is not None and now - blocked_since >= c.blocked_s:
+                arm.hold()
+                self.say(f"the arm is blocked {(reach - reach0) * 100:.0f} cm in (a joint is {off:.0f}° short) - "
+                         "something is touching the jaws: closing")
+                return "close"
+            if reach - reach0 >= c.max_travel_m or now - began > c.timeout_s:
+                arm.hold()
+                self.say(f"no white after {(reach - reach0) * 100:.0f} cm and {now - began:.0f} s - the cup is not "
+                         "where it should be")
+                return "back"
+            step = c.speed_mps * dt if reach - kinematics.plane(arm.cmd)[0] < 0.02 else 0.0   # not while it lags
+            pose = kinematics.solve(joints, reach + step, height, pitch)
+            if pose is not None and step > 0:
+                # The joints must keep up with each other, or the path bends (height and angle drift): slow the
+                # advance down to what the fastest joint can do at 70% of c.speed_dps.
+                rate = max(abs(pose[j] - joints[j]) for j in pose) / dt
+                if rate > 0.7 * c.speed_dps:
+                    step *= 0.7 * c.speed_dps / rate
+                    pose = kinematics.solve(joints, reach + step, height, pitch)
+            if pose is None or any(abs(arm.clamp(pose)[j] - pose[j]) > 0.01 for j in pose):
+                arm.hold()
+                self.say(f"the arm cannot go further than {(reach - reach0) * 100:.0f} cm in at this height")
+                return "back"
+            rate = max(abs(pose[j] - joints[j]) for j in pose) / max(dt, 0.02)
+            reach, joints = reach + step, {**joints, **pose}
+            arm.set_target(pose, min(max(1.5 * rate, 10.0), c.speed_dps))   # every joint arrives within the step
+
+    async def _cup_retreat(self, why: str) -> str:
+        """The cup grasp gave up: lift the jaws clear of the table, then look for the cup again (Check), at most
+        three times."""
+        self.arm.hold()
+        await self._lift_clear()
+        if self.request.attempts < 3:
+            self.say(f"{why} - looking for the cup again")
+            return "CHECK"
+        return self._give_up(why)
+
+    async def _close_and_lift(self, by_operator: bool, push_m: float | None = None) -> str:
+        """The end of the scripted grasp: push the open jaws on around the cube, close them, lift. push_m: how far to
+        push them on (default: grasp.script.final_push_m when the operator or a sensor says they are around it)."""
         s = self.cfg.grasp.script
         reach, height, pitch = kinematics.plane(self.arm.pos)
         down = np.radians(pitch)  # the cube looks right a little before the jaws are around it: push on a bit
@@ -1661,10 +1786,15 @@ class Brain:
         # well above it. Not when the operator said the jaws are around it: they may be pressed with the arm still
         # in the survey pose, 23 cm up, and that would lunge 30 cm forward and down onto the table.
         close_h = getattr(s, "close_height_m", 0.062)
-        push = s.final_push_m if by_operator else max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
+        if push_m is not None:
+            push = push_m
+        elif by_operator:
+            push = s.final_push_m
+        else:
+            push = max(s.final_push_m, (height - close_h) / max(np.sin(down), 0.3))
         pushed = kinematics.solve(self.arm.pos, reach + push * np.cos(down),
                                   max(s.min_height_m, height - push * np.sin(down)), pitch)
-        if pushed is not None:
+        if pushed is not None and push > 0:
             self.detail = f"Pushing the open jaws {push * 100:.1f} cm further, around the cube."
             await self._step_to(pushed, s.speed_dps / 2)
         self.detail = "Closing the gripper on the cube."

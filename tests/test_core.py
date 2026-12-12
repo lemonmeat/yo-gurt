@@ -531,6 +531,61 @@ def test_servo_step_goes_forward_when_the_table_stops_it_going_down():
 
 
 
+def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypatch):
+    """From the start position the jaw tips move straight in (height and gripper angle stay) until the bottom right
+    of the wrist picture is white; then the gripper closes and lifts. Only the base is turned, to put the cup at
+    cup_x."""
+    from yogurt import kinematics
+    start = {"shoulder_lift": -5.4, "elbow_flex": 86.4, "wrist_flex": -72.7}
+    reach0, height0, pitch0 = kinematics.plane(start)
+    assert (round(reach0, 2), round(height0, 2), round(pitch0, 1)) == (0.27, 0.07, 8.3)
+
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.cfg.grasp["mode"] = "scripted-cup"
+        brain.cfg.grasp.cup.update(speed_mps=0.3, pan_tolerance=0.03)
+        seen = []   # (reach, height, pitch, shoulder_pan) of the arm at every picture while it moves in
+
+        class Camera(TickingCamera):
+            def read(self, max_age_s=1.0):
+                reach, height, pitch = kinematics.plane(brain.arm.pos)
+                said = [e["message"] for e in brain.events]
+                lined_up, white_now = any("cup lined up" in m for m in said), any("is white" in m for m in said)
+                if brain.state == "GRASP" and lined_up and not white_now:
+                    seen.append((reach, height, pitch, brain.arm.pos["shoulder_pan"]))
+                white = reach >= reach0 + 0.06 and brain.state == "GRASP"
+                return np.full((360, 640, 3), 255 if white else 0, np.uint8)
+
+        first_pan = []
+
+        class Detector:
+            def detect(self, frame, min_score):
+                if brain.state != "GRASP":
+                    return [vision.Detection((280, 150, 360, 250), 0.9, "yogurt")]
+                first_pan.append(brain.arm.pos["shoulder_pan"]) if not first_pan else None
+                turned = abs(brain.arm.pos["shoulder_pan"] - first_pan[0]) > 0.5   # 30 px (5 %) off until it turns
+                x = 0.44 * 640 + (0 if turned else 30)
+                return [vision.Detection((x - 40, 150, x + 40, 250), 0.9, "yogurt")]
+
+        brain.wrist, brain.detector = Camera(), Detector()
+        runner = asyncio.ensure_future(brain.run())
+        brain.go("IDLE")
+        await reach(brain, "IDLE")
+        brain.go("CHECK")
+        await reach(brain, "GRASP")
+        while brain.state == "GRASP":
+            await asyncio.sleep(0.02)
+        assert brain.state == "VERIFY", [e["message"] for e in brain.events][-4:]
+        moving = [s for s in seen if s[0] > reach0 + 0.03]   # the simulated servos need a moment to catch up first
+        assert moving and max(s[0] for s in moving) < reach0 + 0.12, "it did not stop soon after the picture went white"
+        assert all(abs(s[1] - height0) < 0.01 and abs(s[2] - pitch0) < 1.5 for s in moving), moving[:3]
+        assert max(s[3] for s in moving) - min(s[3] for s in moving) < 0.5, "the base turned while moving in"
+        assert any("is white" in e["message"] for e in brain.events)
+        runner.cancel()
+
+    asyncio.run(scenario())
+
+
 def test_read_layout_by_word_rules():
     """The usual layout sentences are read without the language model, which got "then target" wrong."""
     for said, mentions in LAYOUT_EXAMPLES:

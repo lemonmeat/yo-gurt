@@ -202,6 +202,34 @@ grasp:
     speed_dps: 30
     settle_s: 0.3           # pause before each look, so the picture is sharp
     max_steps: 30           # then give up and look for the cube again (Check)
+  # Scripted cup grasp (mode: scripted-cup, Brain._cup_grasp): no model, no stepping towards a detector box. Go to
+  # `start`, turn the base until the cup stands at cup_x in the wrist picture (the gripper opens to the right, so the
+  # base points a little left of the cup's centre), then move the jaw tips straight towards the cup at the same
+  # height and the same gripper angle (shoulder_lift, elbow_flex and wrist_flex all change together,
+  # kinematics.solve) until the bottom-right of the picture is mostly white (the cup is too close to be detected),
+  # then close and lift (_close_and_lift).
+  cup:
+    start: {shoulder_lift: -5.4, elbow_flex: 86.4, wrist_flex: -72.7, gripper: 70}   # 27 cm out, 7 cm up, 8° down
+    cup_x: 0.44             # the cup's centre across the wrist picture (fraction from the left) in the start
+                            # position, measured on a picture of a cup the jaws were right for
+    pan_tolerance: 0.03     # the base is turned until the cup is this near cup_x (fraction of the picture width)
+    pan_turns: 4            # at most this many turns to get there, then give up (Check again)
+    max_turn_deg: 15        # most one turn moves the base
+    speed_mps: 0.03         # how fast the jaw tips move in (m/s)
+    speed_dps: 60           # most any joint is sent at while moving in
+    max_travel_m: 0.20      # farthest in from the start position: no white by then, the cup is not there (Check)
+    timeout_s: 30           # longest the way in takes
+    blocked_deg: 8          # a joint this far from where it was sent for blocked_s: something is in the way -> close
+    blocked_s: 1.0
+    final_push_m: 0.0       # once it is white, push the open jaws this much further in before closing
+    white:
+      level: 150            # a pixel is "white" when its darkest colour channel is at least this (0-255) ...
+      spread: 45            # ... and its colours are within this of each other (not coloured)
+      region: {x: 0.5, y: 0.5}   # the bottom-right of the picture: from this column and row to the corner
+      bottom_right: 0.5     # stop when this share of that region is white (measured on wrist pictures: 24% at the
+                            # start position with the cup 27+ cm out, 68% with the cup's rim filling the corner) ...
+      whole: 0.2            # ... and this share of the whole picture (23% at the start, 28% close to the cup)
+      frames: 3             # ... in this many new pictures in a row
 
 # DART: while recording grasp demonstrations, some takes send the follower leader + smooth noise but
 # save the clean leader pose as the action, so the policy learns to recover from drift (data/grasp_act).

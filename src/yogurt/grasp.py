@@ -1,4 +1,4 @@
-"""The grasp, one of three ways (grasp.mode in config/robot.yaml):
+"""The grasp, one of four ways (grasp.mode in config/robot.yaml):
 
 act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstrations. Input is exactly what
           the demonstrations recorded (the wrist picture and the six joint positions); output is the next joint
@@ -6,6 +6,8 @@ act       GraspPolicy: an ACT policy trained with LeRobot on leader-arm demonstr
           dataset recorded outside the Lab (e.g. with `lerobot-record`, camera "Wrist" at 640x480) runs too.
 scripted  servo_step(): no learned model. Look at the wrist camera, make one small move that brings the cube
           towards where it sits between the jaws when they close, look again (Brain._scripted_grasp).
+scripted-cup  no model either: straight in towards the cup at one height and one gripper angle, until the
+          picture is white (white_fraction), then close and lift (grasp.cup, Brain._cup_grasp).
 hybrid    both, one after the other: the ACT policy reaches for the cube from the survey pose, where its
           demonstrations start, then servo_step() lines the cube up between the jaws, closes and lifts
           (grasp.hybrid, Brain._hybrid_grasp).
@@ -164,6 +166,18 @@ def servo_step(joints: dict[str, float], look: Look, start: Start, s, pan_sign: 
            f" and {abs(dy) * 100:.0f}% {'below' if dy > 0 else 'above'} where it should be: gripper to "
            f"{reach * 100:.0f} cm out, {height * 100:.0f} cm up, {pitch:.0f}° down")
     return pose, why
+
+
+def white_fraction(frame: np.ndarray, x0: float = 0.0, y0: float = 0.0, level: int = 150, spread: int = 45) -> float:
+    """The share of a BGR picture's part from column x0 and row y0 (fractions of the width and height) to the
+    bottom-right corner that is white: its darkest channel at least `level` and its channels within `spread` of
+    each other. A cup right in front of the lens is a white wall nothing can detect."""
+    h, w = frame.shape[:2]
+    part = frame[int(h * y0):, int(w * x0):]
+    if part.size == 0:
+        return 0.0
+    darkest, brightest = part.min(axis=2), part.max(axis=2).astype(np.int16)
+    return float(((darkest >= level) & (brightest - darkest <= spread)).mean())
 
 
 def wrist_image(frame: np.ndarray, width: int, height: int) -> np.ndarray:
