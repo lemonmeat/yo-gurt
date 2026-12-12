@@ -429,6 +429,25 @@ def test_centring_follows_the_cup_survey_put_there_not_a_neighbour_nearer_the_ce
     asyncio.run(scenario())
 
 
+def test_a_far_pour_goes_as_high_as_the_wrist_can_hold_the_cup_level_instead_of_safe_stop(monkeypatch):
+    """45 cm out the cup cannot be held level 23.5 cm up (the wrist runs out): pour.height_slack_m lets it go lower,
+    and without it that is the "cannot carry the cup level" Safe Stop."""
+    from yogurt import kinematics
+
+    async def scenario(slack):
+        brain = make_brain(monkeypatch)
+        arm = brain.arm
+        await arm.goto({"shoulder_lift": -5.4, "elbow_flex": 86.4, "wrist_flex": -72.7})
+        arm.lock_pitch(arm.pitch())
+        await brain._move_cup(arm.pos["shoulder_pan"], 0.45, 0.235, "test", slack=slack)
+        return kinematics.plane(arm.pos)
+
+    reach, height, _ = asyncio.run(scenario(0.06))
+    assert 0.44 < reach < 0.46 and 0.175 <= height < 0.235, (reach, height)
+    with pytest.raises(ArmError, match="cannot carry the cup level"):
+        asyncio.run(scenario(0.0))
+
+
 def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():
     order = ["coffee", "chocolate", "milk", "sugar"]
     latte = {"coffee": "little", "milk": "lots", "chocolate": "none", "sugar": "none"}

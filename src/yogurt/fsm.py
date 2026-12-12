@@ -2180,15 +2180,17 @@ class Brain:
                 return pose
         return None
 
-    async def _move_cup(self, pan: float, reach: float, height: float, doing: str, final: dict | None = None) -> None:
+    async def _move_cup(self, pan: float, reach: float, height: float, doing: str, final: dict | None = None,
+                        slack: float = 0.0) -> None:
         """Carry the held cup, level, to (pan, reach, height): up to the carrying height where it is, round, across,
         then down (to `final`'s shoulder_lift and elbow_flex if given: a pose known to fit, such as where the cup was
-        grasped). Up first so it never sweeps through the other cups."""
+        grasped). Up first so it never sweeps through the other cups. slack: if the cup cannot be held level at
+        `height` this far out, it goes as high as it can, at most this far below it (else ArmError)."""
         speed = self.cfg.arm.carry_speed_dps
         here_reach, here_height, _ = kinematics.plane(self.arm.pos)
         high = max(self.cfg.pour.carry_height_m, height)
         for step, place in (("up", (here_reach, max(here_height, high), here_height)), ("round", None),
-                            ("across", (reach, high, height)), ("down", (reach, height, height))):
+                            ("across", (reach, high, height - slack)), ("down", (reach, height, height - slack))):
             self.detail = f"{doing}: {step}."
             if place is None:
                 await self.arm.goto({"shoulder_pan": pan}, speed)
@@ -2201,6 +2203,9 @@ class Brain:
                 r, h, _ = place
                 raise ArmError(f"cannot carry the cup level to {r * 100:.0f} cm out, {h * 100:.0f} cm up "
                                f"at {self.arm.pitch_lock:.0f}° down")
+            if step == "down" and (got := kinematics.plane(pose)[1]) < height - 0.005:
+                self.say(f"{reach * 100:.0f} cm out the cup can only be held level {got * 100:.1f} cm up, "
+                         f"not {height * 100:.1f}")
             await self.arm.goto(pose, speed)
 
     async def _back_off(self) -> None:
@@ -2234,7 +2239,8 @@ class Brain:
         pan = self.scene.pans[request.plan.target] + (p.pan_offset_deg if self.pour_policy is None else 0.0)
         self.talk("adding", level="" if level == "normal" else ("a little" if level == "little" else "lots of"),
                   ingredient=what)
-        await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup")
+        await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup",
+                             slack=p.height_slack_m)
         request.carried = request.step
         return "POUR"
 
