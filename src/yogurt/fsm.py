@@ -1659,15 +1659,19 @@ class Brain:
     async def _cup_grasp(self) -> str:
         """Grasp with grasp.mode: scripted-cup (grasp.cup). From the pose Check left the arm in (the cup centred on the
         wrist camera's line): go to the "grasp" pose (Teach / test) with the base turned grasp.cup.pan_offset_deg from
-        there, then move the jaw tips straight in at that pose's height and gripper angle until the bottom-right of
-        the picture is white, then close and lift. Hands back to Check if the cup was not reached."""
+        there (shoulder_lift first, then elbow_flex and wrist_flex together), then move the jaw tips straight in at
+        that pose's height and gripper angle until the bottom-right of the picture is white, then close and lift.
+        Hands back to Check if the cup was not reached."""
         c = self.cfg.grasp.cup
         self.view.pop("target", None)   # the cube approach's overlays are not this one's
         self.view.pop("jaws_y", None)
         start = self.pose("grasp", pan=self.arm.pos["shoulder_pan"] + c.pan_offset_deg)
         start.pop("wrist_roll")   # whatever it is now (survey's, kept by Check)
-        self.detail = "Scripted cup grasp: going to the grasp pose, jaws open."
-        await self.arm.goto(start)
+        # The shoulder first (with the turn and the jaws opening), then the elbow and wrist together: swinging all
+        # three out at once sweeps the jaws outwards across the table, into a cup nearer than the target.
+        self.detail = "Scripted cup grasp: shoulder first, then elbow and wrist, to the grasp pose."
+        await self.arm.goto({j: start[j] for j in ("shoulder_pan", "shoulder_lift", "gripper")})
+        await self.arm.goto({j: start[j] for j in ("elbow_flex", "wrist_flex")})
         self.say(f"at the grasp pose, the base {c.pan_offset_deg:+.0f}° from where the cup was centred")
         outcome = await self._cup_advance(c, start)
         if outcome == "back":

@@ -544,6 +544,14 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
         brain = make_brain(monkeypatch)
         brain.cfg.grasp["mode"] = "scripted-cup"
         brain.cfg.grasp.cup.update(speed_mps=0.3)
+        moves, goto = [], brain.arm.goto
+
+        async def recording_goto(pose, *args, **kwargs):
+            if brain.state == "GRASP" and not any("is white" in e["message"] for e in brain.events):
+                moves.append(set(pose))
+            await goto(pose, *args, **kwargs)
+
+        brain.arm.goto = recording_goto
         assert "grasp" in brain.cfg.poses   # in Teach / test, with grasp.cup.start until it is taught
         seen = []   # (reach, height, pitch, shoulder_pan) of the arm at every picture while it moves in
 
@@ -575,6 +583,7 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
         assert all(abs(s[1] - height0) < 0.01 and abs(s[2] - pitch0) < 1.5 for s in moving), moving[:3]
         assert all(abs(s[3] - (brain.request.yogurt_pan - 5)) < 0.7 for s in moving), "the base is not 5° left"
         assert any("is white" in e["message"] for e in brain.events)
+        assert moves[:2] == [{"shoulder_pan", "shoulder_lift", "gripper"}, {"elbow_flex", "wrist_flex"}], moves[:3]
         runner.cancel()
 
     asyncio.run(scenario())
