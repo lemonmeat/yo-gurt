@@ -102,12 +102,13 @@ pour:
   order: [coffee, chocolate, milk, sugar]   # pouring order
   carry_height_m: 0.26    # carried this high, above the other cups (0.20 knocked them over, 2026-12-12; 0.26 is
                           # within reach of the wrist at every cup distance from 20 to 40 cm)
-  height_m: 0.205         # held this high over the target cup to pour (0.18 hit the target cup, 2026-12-12)
+  height_m: 0.235         # held this high over the target cup to pour (0.18, then 0.205 hit the target cup with the
+                          # bottom of the tipped cup, 2026-12-12; below carry_height_m, reachable at 25-40 cm out)
   reach_m: null           # how far out the target cup stands; null: how far out the cup being poured stood
   centre_ahead_m: 0.04    # ... plus this: the jaws close on a cup's near side, so its centre (what the lip goes over)
                           # stands about its radius further out than the point between the jaw tips (grasp pose)
-  pan_offset_deg: 10      # scripted: turn this much past the target cup, so the cup's lip, not the gripper, is over
-                          # it (the cup turns about the gripper's axis: 10° measured 2026-12-12). act: not used, Carry
+  pan_offset_deg: 15      # scripted: turn this much past the target cup, so the cup's lip, not the gripper, is over
+                          # it (the cup turns about the gripper's axis: 10°, then 5° more, 2026-12-12). act: not used, Carry
                           # stops right over the target cup, where pour takes start;
                           # pour takes record the pan relative to that start, and the policy sees its start as 0
   tilt_deg: 100           # wrist_roll turned by this much to tip the cup ...

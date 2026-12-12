@@ -403,6 +403,32 @@ def brain_default_verify_is_scripted() -> bool:
     return config.load("laptop").verify.mode == "scripted"
 
 
+def test_centring_follows_the_cup_survey_put_there_not_a_neighbour_nearer_the_centre(monkeypatch):
+    """Two cups at pans 10 and 25; the arm faces 17, where the one at 10 is nearer the centre line. Told to centre on
+    the cup at 25 it turns to 25, not to 10."""
+    async def scenario():
+        brain = make_brain(monkeypatch)
+        brain.wrist = TickingCamera()
+        sign, cups = brain.cfg.check.pan_sign, [10.0, 25.0]
+
+        class Detector:
+            def detect(self, frame, min_score):
+                here, out = brain.arm.pos["shoulder_pan"], []
+                for world in cups:
+                    x = brain.wrist_lens.column(sign * (world - here), 640)
+                    if 0 < x < 640:
+                        out.append(vision.Detection((x - 20, 150, x + 20, 250), 0.9, "yogurt"))
+                return out
+
+        brain.detector = Detector()
+        await brain.arm.goto({"shoulder_pan": 17.0})
+        assert await brain._centre(near_pan=25.0)
+        pan = brain.arm.pos["shoulder_pan"]   # turned towards 25 (not 10), until that cup is nearly centred
+        assert pan > 17.0 and abs(brain.wrist_lens.column(sign * (25.0 - pan), 640) - 320) / 640 <= 0.05, pan
+
+    asyncio.run(scenario())
+
+
 def test_a_recipe_plan_puts_the_drink_in_the_cup_nobody_named_or_the_one_called_target():
     order = ["coffee", "chocolate", "milk", "sugar"]
     latte = {"coffee": "little", "milk": "lots", "chocolate": "none", "sugar": "none"}

@@ -1257,7 +1257,8 @@ class Brain:
                 await asyncio.sleep(0.1)
         else:
             for _ in range(c.find_looks):
-                if await self._detect():
+                # a cup where Survey put this one (not just any cup: a neighbour may be nearer the picture's centre)
+                if any(abs(self._pan_of(d) - pan) <= c.survey_match_deg for d in await self._detect()):
                     break
             else:
                 if request.resurveys < 1:
@@ -1266,7 +1267,7 @@ class Brain:
                     request.plan = None   # Survey makes the plan again; what was poured stays poured
                     return "SURVEY"
                 return self._give_up(f"{what} is not where it was (pan {pan:+.0f}°)")
-            if not await self._centre():
+            if not await self._centre(near_pan=pan):
                 if request.centre_failures < 3:
                     return "CHECK"
                 return self._give_up(f"could not centre on {what} three times")
@@ -1274,8 +1275,15 @@ class Brain:
         self.say(f"{what} centred at pan {request.yogurt_pan:+.0f}° - grasping it")
         return "GRASP"
 
-    async def _centre(self) -> bool:
-        """Turn until the cup sits on the wrist camera's centre line. One look, one correction, repeat."""
+    def _pan_of(self, d) -> float:
+        """The shoulder_pan that points at a detected cup, from where the camera faced when its picture was taken."""
+        width = self.view["width"]
+        return self.view["detected_pan"] + self.cfg.check.pan_sign * self.wrist_lens.bearing(d.centre[0], width)
+
+    async def _centre(self, near_pan: float | None = None) -> bool:
+        """Turn until the cup sits on the wrist camera's centre line. One look, one correction, repeat.
+        near_pan: the cup to centre is the one at this pan (where Survey put it), followed as the arm turns to it
+        (its own pan, looked at again each time), not whichever is nearest the centre line: a neighbour can be."""
         cfg = self.cfg.check
         deadline, misses = time.monotonic() + cfg.center_timeout_s, 0
         pictures = []   # (u, pan) of the cup in each picture: once centred, where the lens put it against the truth
@@ -1290,7 +1298,11 @@ class Brain:
             misses = 0
             width = self.view["width"]
             # The cup nearest the centre line: Check turned towards it, and its neighbours are in view too.
-            x = central(found, width)[0].centre[0]
+            if near_pan is None:
+                x = central(found, width)[0].centre[0]
+            else:
+                near_pan, cup = min(((self._pan_of(d), d) for d in found), key=lambda e: abs(e[0] - near_pan))
+                x = cup.centre[0]
             offset = (x - width / 2) / width  # fraction of the width, + = right
             self.view["offset"] = offset
             pictures.append(((x - width / 2) / (width / 2), self.view["detected_pan"]))
@@ -1333,7 +1345,7 @@ class Brain:
         if self.detector is None:
             self.say(f"turned to {name} where Survey put it (no cup detector to centre it)")
             return
-        if await self._centre():
+        if await self._centre(near_pan=old):
             pan = self.view["detected_pan"]
             self.scene.pans[k] = pan
             self.say(f"{name} centred at pan {pan:+.1f}° (Survey had {old:+.1f}°); press Idle to go back to rest")
