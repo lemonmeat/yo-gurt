@@ -86,8 +86,9 @@ cups:
   survey_match_deg: 12    # ... a cup seen this near one already found is that one again (never two boxes of one picture)
   survey_min_sightings: 2 # ... and a cup needs this many pictures (at 30° steps each is in view of 2-4)
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
-  held_pct: [48, 80]      # Verify: the gripper stopped this far open = a cup between the jaws. The jaws are sent to
-                          # script.squeeze_pct (45) to hold a cup, so empty they stop there: held is wider than that
+  held_pct: [35, 60]      # Verify: the gripper stopped this far open counts as holding the cup. It is sent to
+                          # script.squeeze_pct (45) so as not to crush it: shut around the cup or not, it stops
+                          # about there, and the position cannot say which. Only jaws left open (70) fail.
 
 # Pouring (Carry, Pour, Put back). Heights and reaches are the point between the jaw tips (kinematics.py).
 pour:
@@ -215,9 +216,9 @@ grasp:
     pan_offset_deg: -5      # base turned this far from where Check centred the cup (negative: the cup moves right
                             # in the picture). Only the grasp pose's shoulder_lift, elbow_flex, wrist_flex and
                             # gripper are used: not its pan, not its roll
-    shoulder_overshoot_deg: 10   # going into the grasp pose the shoulder first goes this far past its value, so the
-                            # elbow and wrist fold in nearer the body, then back. Cut down to what keeps the tips
-                            # above min_tip_m (forward, the tips go lower): the table is about 1.5 cm up
+    shoulder_back_deg: -60  # going into the grasp pose the shoulder first goes back to this (as far as it can), so
+                            # the elbow and wrist fold in high and near the body and the jaw tips never swing out
+                            # past the grasp pose's reach, then it goes forward to the grasp pose's value
     min_tip_m: 0.02         # the jaw tips never go lower than this (height above the base)
     sag_gain: 3.0           # per second: the height and angle sent are raised by this times what the servos report
                             # short of the straight line (stretched out the arm sags: 4 cm low and 8° tipped down

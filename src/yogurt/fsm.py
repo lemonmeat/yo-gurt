@@ -1659,7 +1659,8 @@ class Brain:
     async def _cup_grasp(self) -> str:
         """Grasp with grasp.mode: scripted-cup (grasp.cup). From the pose Check left the arm in (the cup centred on the
         wrist camera's line): go to the "grasp" pose (Teach / test) with the base turned grasp.cup.pan_offset_deg from
-        there (shoulder_lift first, then elbow_flex and wrist_flex together), then move the jaw tips straight in at
+        there (shoulder_lift back to grasp.cup.shoulder_back_deg, elbow_flex and wrist_flex together, then
+        shoulder_lift to the pose's value), then move the jaw tips straight in at
         that pose's height and gripper angle until the bottom-right of the picture is white, then close and lift.
         Hands back to Check if the cup was not reached."""
         c = self.cfg.grasp.cup
@@ -1667,38 +1668,21 @@ class Brain:
         self.view.pop("jaws_y", None)
         start = self.pose("grasp", pan=self.arm.pos["shoulder_pan"] + c.pan_offset_deg)
         start.pop("wrist_roll")   # whatever it is now (survey's, kept by Check)
-        # The shoulder first (with the turn and the jaws opening), a little past its grasp value so the elbow and wrist
-        # fold in nearer the body, then the elbow and wrist together, then the shoulder back to its grasp value:
-        # swinging all three out at once sweeps the jaws outwards across the table, into a cup nearer than the target.
-        over = self._cup_overshoot(c, start)
-        self.detail = "Scripted cup grasp: shoulder first, then elbow and wrist, to the grasp pose."
+        # The shoulder first, back (with the turn and the jaws opening), then the elbow and wrist together, then the
+        # shoulder forward to its grasp value: folding the elbow and wrist in high, near the body, keeps the jaw tips
+        # from sweeping out across the table into a cup nearer than the target (from the survey pose the tips stay
+        # within the grasp pose's reach all the way, and come down on it last).
+        back = self.arm.clamp({"shoulder_lift": min(c.shoulder_back_deg, start["shoulder_lift"])})["shoulder_lift"]
+        self.detail = "Scripted cup grasp: shoulder back, then elbow and wrist, then the shoulder to the grasp pose."
         await self.arm.goto({"shoulder_pan": start["shoulder_pan"], "gripper": start["gripper"],
-                             "shoulder_lift": start["shoulder_lift"] + over})
+                             "shoulder_lift": back})
         await self.arm.goto({j: start[j] for j in ("elbow_flex", "wrist_flex")})
-        if over > 0:
-            await self.arm.goto({"shoulder_lift": start["shoulder_lift"]})
+        await self.arm.goto({"shoulder_lift": start["shoulder_lift"]})
         self.say(f"at the grasp pose, the base {c.pan_offset_deg:+.0f}° from where the cup was centred")
         outcome = await self._cup_advance(c, start)
         if outcome == "back":
             return await self._cup_retreat("the cup was not reached going straight in")
         return await self._close_and_lift(by_operator=True, push_m=c.final_push_m)
-
-    def _cup_overshoot(self, c, start: dict[str, float]) -> float:
-        """How far past its grasp value the shoulder goes first (degrees, at most grasp.cup.shoulder_overshoot_deg):
-        the most that keeps the jaw tips above grasp.cup.min_tip_m on all three moves into the grasp pose, from where
-        the arm is now (the shoulder forward lowers the tips as the forearm folds in). 0 when none does."""
-        here, top = dict(self.arm.pos), self.arm.limits["shoulder_lift"][1] - 1
-        for over in range(int(c.shoulder_overshoot_deg), 0, -1):
-            if start["shoulder_lift"] + over > top:
-                continue
-            a = {**here, "shoulder_lift": start["shoulder_lift"] + over}
-            b = {**a, "elbow_flex": start["elbow_flex"], "wrist_flex": start["wrist_flex"]}
-            end = {**b, "shoulder_lift": start["shoulder_lift"]}
-            lowest = min(kinematics.plane({j: p[j] + (q[j] - p[j]) * t / 20 for j in kinematics.ARM})[1]
-                         for p, q in ((here, a), (a, b), (b, end)) for t in range(21))
-            if lowest >= c.min_tip_m:
-                return float(over)
-        return 0.0
 
     async def _cup_advance(self, c, start: dict[str, float]) -> str:
         """Move the jaw tips straight in from `start`: reach grows at c.speed_mps while height and gripper angle stay

@@ -543,7 +543,7 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
     async def scenario():
         brain = make_brain(monkeypatch)
         brain.cfg.grasp["mode"] = "scripted-cup"
-        brain.cfg.grasp.cup.update(speed_mps=0.05, shoulder_overshoot_deg=4, min_tip_m=0.0)
+        brain.cfg.grasp.cup.update(speed_mps=0.05, min_tip_m=0.0)
         read = brain.arm.bus.read_positions
 
         def sagging_servos():   # the real arm, stretched out, sags: 4 cm low and tipped down (12 cm in here, not 18)
@@ -597,8 +597,8 @@ def test_scripted_cup_grasp_goes_straight_in_until_the_picture_is_white(monkeypa
         assert any("is white" in e["message"] for e in brain.events)
         assert [set(m) for m in moves[:3]] == [{"shoulder_pan", "shoulder_lift", "gripper"},
                                                 {"elbow_flex", "wrist_flex"}, {"shoulder_lift"}], moves[:4]
-        assert moves[0]["shoulder_lift"] == pytest.approx(start["shoulder_lift"] + 4)   # past its grasp value first
-        assert moves[2]["shoulder_lift"] == pytest.approx(start["shoulder_lift"])      # then onto it
+        assert moves[0]["shoulder_lift"] == pytest.approx(brain.arm.clamp({"shoulder_lift": -60.0})["shoulder_lift"])
+        assert moves[2]["shoulder_lift"] == pytest.approx(start["shoulder_lift"])   # back first, forward last
         runner.cancel()
 
     asyncio.run(scenario())
