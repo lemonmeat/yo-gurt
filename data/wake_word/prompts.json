@@ -1,17 +1,15 @@
 {
   "positive": [
     "Yo, gurt",
-    "Yo, gurt … give me the yogurt",
     "Yo gurt (quietly)",
     "YO, GURT (loudly)",
     "Yo… gurt (slowly)",
     "Yo gurt (fast)",
-    "Yo, gurt … give him the yogurt"
+    "yogurt",
+    "yogurt (quietly)",
+    "YOGURT (loudly)"
   ],
   "negative": [
-    "yogurt",
-    "give me the yogurt",
-    "give him the yogurt",
     "yo",
     "gurt",
     "yoga",
@@ -19,16 +17,19 @@
     "your gut",
     "you hurt",
     "yo, Kurt",
-    "yoghurt, please",
+    "go, Kurt",
+    "your turn",
+    "yo, bro",
     "hey, Google",
     "go get it",
     "yo, what's up",
     "your shirt",
     "I'll go first",
-    "frozen yogurt",
     "you guys heard",
     "okay, good",
-    "the yogurt is on the table"
+    "give me the cup",
+    "bring it to her",
+    "thank you"
   ],
   "background": [
     "(say nothing: just the room)",

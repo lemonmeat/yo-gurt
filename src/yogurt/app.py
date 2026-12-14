@@ -127,19 +127,15 @@ def make_app(cfg, brain: Brain) -> web.Application:
             "poses": {name: dict(pose) for name, pose in cfg.poses.items()},
             "request": {
                 "heard": r.heard, "target_role": r.target_role,
-                "recipient_words": r.command.recipient_words if r.command else None,
                 "requester": person(r.requester), "others": [person(p) for p in r.others],
                 "target": person(r.target), "yogurt_pan": r.yogurt_pan, "attempts": r.attempts,
-                "drink": r.command.drink if r.command else None, "want": r.want,
                 "plan": None if r.plan is None else {
-                    "pours": [{"ingredient": i, "level": lv, "cup": k, "seconds": cfg.pour.seconds[i][lv]}
-                              for i, lv, k in r.plan.pours],
-                    "target": r.plan.target, "target_guessed": r.plan.target_guessed, "skipped": r.plan.skipped},
+                    "pours": [{"from": p.source, "into": p.into, "amount": p.amount,
+                               "seconds": cfg.pour.seconds[p.amount]} for p in r.plan.pours],
+                    "present": r.plan.present, "reply": r.plan.reply},
                 "step": r.step, "done": r.done,
             },
-            "scene": {"layout": brain.scene.layout.text if brain.scene.layout else None,
-                      "mentions": brain.scene.layout.mentions if brain.scene.layout else [],
-                      "pans": [round(pan, 1) for pan in brain.scene.pans], "cups": brain.scene.cups,
+            "scene": {"ids": brain.scene.ids, "pans": [round(pan, 1) for pan in brain.scene.pans], "cups": brain.scene.cups,
                       "tags": brain.cup_tags()},
             "faces": faces,
             "voice_pan": None if voice is None else round(voice, 1),
@@ -150,7 +146,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
                 "wrist lens": f"ok, {brain.wrist_lens.info}" if brain.wrist_lens.measured else
                 "missing: not measured, the pinhole guess (Calibrate lens, with a cup in front of the wrist camera)",
                 "microphone": mic_note or f"ok (level {mic.level:.3f}, room {mic.noise:.3f})",
-                "speech-to-text": brain.asr.error or ("ready" if brain.asr.model else "loading…"),
+                "speech-to-text": brain.asr.error or (f"ready ({brain.asr.engine})" if brain.asr.model else "loading…"),
                 "language model": brain.slm_status,
                 "spoken replies": brain.talker.status,
                 "leader arm": cfg.leader.port or "not configured",
@@ -193,9 +189,9 @@ def make_app(cfg, brain: Brain) -> web.Application:
             brain.say(f"autopilot {'started' if ap.enabled else 'stopped'} by the operator")
         return web.json_response(ap.status())
 
-    @routes.post("/api/layout/forget")
-    async def forget_layout(request):
-        """The cups were moved: forget which holds what, so the next order asks again."""
+    @routes.post("/api/cups/forget")
+    async def forget_cups(request):
+        """The cups were moved: forget where they stand and what each holds, so the next order asks again."""
         brain.scene = fsm.Scene()
         brain.say("forgot which cup holds what (operator)")
         return web.json_response({"ok": True})

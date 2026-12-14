@@ -60,6 +60,11 @@ class Talker:
                 self._next = text
                 self._wake.notify()
 
+    @property
+    def busy(self) -> bool:
+        """A line is waiting, being made or playing."""
+        return self._next is not None or self.speaking is not None
+
     def stop(self) -> None:
         """Hush: forget the waiting line and cut the playing one short (Safe Stop, Kill, the robot starts listening)."""
         with self._wake:

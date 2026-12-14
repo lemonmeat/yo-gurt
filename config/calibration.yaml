@@ -1,0 +1,6 @@
+# Written by the Lab's Calibration tab: the distance numbers it fitted. Merged over robot.yaml.
+cups:
+  base_distance:
+    offset_m: 0.0544
+    size_m: 0.0758
+    calibrated: true

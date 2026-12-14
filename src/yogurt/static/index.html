@@ -215,10 +215,10 @@
     <p class="hint">Each button gives the answer a model would; it is live only in the state that waits for it.</p>
     <div class="row"><button class="btn" data-signal="wake" data-in="IDLE">Wake (“Yo, gurt”)</button></div>
     <div class="row"><input type="text" id="command" placeholder="Type an order, e.g. a mocha for him">
-      <button class="btn" id="send" data-in="IDLE LISTEN ASK"><svg class="i"><use href="#i-send"/></svg>Send</button></div>
-    <div class="row"><input type="text" id="layout" placeholder="Which cup has what, e.g. milk on the left, then coffee">
-      <button class="btn" id="send-layout" data-in="IDLE ASK"><svg class="i"><use href="#i-send"/></svg>Send</button>
-      <button class="btn" id="forget-layout">Forget layout</button></div>
+      <button class="btn" id="send" data-in="IDLE LISTEN"><svg class="i"><use href="#i-send"/></svg>Send</button></div>
+    <div class="row"><input type="text" id="cup-contents" placeholder="What's in this cup? e.g. milk, or empty">
+      <button class="btn" id="send-cup-contents" data-in="ASK_CUP_CONTENTS"><svg class="i"><use href="#i-send"/></svg>Send</button>
+      <button class="btn" id="forget-cups">Forget cups</button></div>
     <div class="row"><button class="btn" data-signal="cup_here" data-in="SURVEY">Cup here</button>
       <button class="btn" data-signal="cups_done" data-in="SURVEY">Cups done</button>
       <button class="btn" data-signal="flowing" data-in="POUR">Flowing</button>
@@ -277,8 +277,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const PIPELINE = ["IDLE","LISTEN","PARSE","ASK","SURVEY","CHECK","GRASP","VERIFY","CARRY","POUR","PUT_BACK","HANDOFF","RETURN","PLACE"];
-const STEP_TIPS = {ASK:"Ask which cup holds what", SURVEY:"Sweep the table: find every cup and tag it with the layout",
+const PIPELINE = ["IDLE","LISTEN","PARSE","SURVEY","ASK_CUP_CONTENTS","CHECK","GRASP","VERIFY","CARRY","POUR","PUT_BACK","HANDOFF","RETURN","PLACE"];
+const STEP_TIPS = {SURVEY:"Sweep the table: find every cup and tag it with what is remembered about it", ASK_CUP_CONTENTS:"Point at each cup not known yet and ask what is in it",
   CARRY:"Carry the held cup over the target cup", POUR:"Tip the held cup into the target cup for its time",
   PUT_BACK:"Put the held cup back where it was", PLACE:"Put the held cube down somewhere on the table"};
 const C = {orange:"#f97316", green:"#22c55e", blue:"#3b82f6",
@@ -325,9 +325,9 @@ $("cupstrip").addEventListener("click", e => {   // a cup's name: centre the wri
 });
 $("send").onclick = () => { const v = $("command").value.trim(); if (v) post("/api/signal", {name:"command", value:v}).catch(() => {}); };
 $("command").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
-$("send-layout").onclick = () => { const v = $("layout").value.trim(); if (v) post("/api/signal", {name:"layout", value:v}).catch(() => {}); };
-$("layout").addEventListener("keydown", e => { if (e.key === "Enter") $("send-layout").click(); });
-$("forget-layout").onclick = () => post("/api/layout/forget").catch(() => {});
+$("send-cup-contents").onclick = () => { const v = $("cup-contents").value.trim(); if (v) post("/api/signal", {name:"cup_contents", value:v}).catch(() => {}); };
+$("cup-contents").addEventListener("keydown", e => { if (e.key === "Enter") $("send-cup-contents").click(); });
+$("forget-cups").onclick = () => post("/api/cups/forget").catch(() => {});
 $("reconnect").onclick = () => post("/api/reconnect").then(j => { if (!j.ok) toast(j.error); }).catch(() => {});
 $("restart").onclick = () => { if (!confirm("Restart the app?")) return;
   post("/api/restart").then(() => { toast("Restarting - the page reloads when the app is back");
@@ -392,19 +392,13 @@ $("engage").onclick = () => post("/api/arm/torque", {on:true}).catch(() => {});
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const who = p => p ? `${p.id === null ? "voice only" : "face #" + p.id} at pan ${p.pan > 0 ? "+" : ""}${p.pan}°` : "—";
 // The cups, coloured as on the camera overlays (overlay.CUP_COLOURS).
-const CUP_COLOURS = {coffee:"#b4835a", milk:"#ffffff", sugar:"#38bdf8", chocolate:"#f472b6", target:"#f59e0b", unknown:"#9ca3af"};
+const CUP_COLOURS = {coffee:"#b4835a", milk:"#ffffff", sugar:"#38bdf8", chocolate:"#f472b6", empty:"#f59e0b", "something else":"#6b7280", unknown:"#9ca3af"};
 $("cup-legend").innerHTML = Object.entries(CUP_COLOURS).map(([what, c]) =>
-  `<span><i style="background:${c}"></i>${what === "target" ? "target cup" : what}</span>`).join("");
+  `<span><i style="background:${c}"></i>${what}</span>`).join("");
 const CUP_ROLES = {now:"now", held:"held", poured:"poured", unused:"not needed"};
-const cupName = t => esc(t.what) + (t.what === "unknown" ? ` ${t.pan >= 0 ? "+" : "−"}${Math.abs(t.pan).toFixed(0)}°` : "")
+const cupName = t => esc(t.id) + " " + esc(t.what) + (t.what === "unknown" ? ` ${t.pan >= 0 ? "+" : "−"}${Math.abs(t.pan).toFixed(0)}°` : "")
   + (t.guessed ? " (guessed)" : "");
 function renderCups(tags) {
-  if (!tags.length && S.scene.mentions.length) {   // described, not found yet: what was said, until Survey tags them
-    setHTML($("cupstrip"), `<span class="said">Said:</span>` + S.scene.mentions.map(([what, where]) =>
-      `<span class="cupchip" style="color:${CUP_COLOURS[what] || CUP_COLOURS.unknown}"><i style="background:${CUP_COLOURS[what] || CUP_COLOURS.unknown}"></i><span style="color:var(--g200)">${esc(what)}</span> <small>${esc(where)}</small></span>`).join("")
-      + `<span class="said">not found on the table yet (Survey)</span>`);
-    return;
-  }
   const idle = S.state === "IDLE";   // a click centres the wrist camera on that cup (Idle only: the arm moves)
   setHTML($("cupstrip"), tags.map(t => `<button class="cupchip ${t.role}" data-cup="${t.k}" ${idle ? "" : "disabled"} style="color:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}" title="cup ${t.k + 1}, ${esc(t.where)}, pan ${t.pan.toFixed(0)}°, ${t.reach_cm == null ? "distance not measured" : t.reach_cm.toFixed(0) + " cm out"}${idle ? " - click to centre the wrist camera on it" : " - in Idle, a click centres the wrist camera on it"}"><i style="background:${CUP_COLOURS[t.what] || CUP_COLOURS.unknown}"></i><span style="color:var(--g200)">${t.k + 1} ${cupName(t)}</span>${t.reach_cm == null ? "" : ` <small>${t.reach_cm.toFixed(0)} cm</small>`}${t.role ? ` <small>${CUP_ROLES[t.role]}</small>` : ""}</button>`).join(""));
 }
@@ -434,14 +428,15 @@ const kv = rows => rows.map(([k, v, cls]) => `<tr><th>${k}</th><td${cls ? ` clas
 // the stage running now is lit, the pour's hold time fills a bar while it tips.
 const POUR_STAGES = [["CHECK", "find"], ["GRASP", "grasp"], ["VERIFY", "verify"], ["CARRY", "carry"], ["POUR", "pour"], ["PUT_BACK", "put back"]];
 const LAST_STAGES = [["CHECK", "find"], ["GRASP", "grasp"], ["VERIFY", "verify"], ["HANDOFF", "hand off"], ["RETURN", "return"]];
-const LEVEL_WORDS = {little:"a little", normal:"normal", lots:"lots"};
+const LEVEL_WORDS = {little:"a little", medium:"medium", lots:"lots"};
 let lastStage = {};   // the stage each card reached last, so a Safe Stop shows where it stopped
 function renderRecipe() {
   const r = S.request, plan = r.plan;
   $("recipe").hidden = !plan;
   if (!plan) { lastStage = {}; return; }
   const n = plan.pours.length, st = S.state, paused = st === "SAFE_STOP";
-  const cupLabel = k => `cup ${k + 1}` + (S.scene.tags[k] ? ` (${S.scene.tags[k].where})` : "");
+  const holds = id => (S.scene.tags.find(t => t.id === id) || {}).what || "?";
+  const cupLabel = id => `${esc(id)} (${esc(holds(id))})`;
   const card = (i, colour, title, sub, stages, extra) => {
     const state = i < r.step ? "done" : i === r.step ? (paused ? "paused" : "now") : "next";
     let on = state === "now" || state === "paused" ? stages.findIndex(([s]) => s === st) : -1;
@@ -455,18 +450,16 @@ function renderRecipe() {
     let bar = "";
     if (i === r.step && st === "POUR" && S.view.countdown != null) {
       const done = Math.min(1, Math.max(0, 1 - S.view.countdown / p.seconds));
-      bar = `<div class="pourbar"><i style="background:${CUP_COLOURS[p.ingredient] || CUP_COLOURS.unknown};transform:scaleX(${done.toFixed(3)})"></i></div><div class="sub tnum" style="margin:4px 0 0">pouring: ${S.view.countdown.toFixed(1)} of ${p.seconds} s left</div>`;
-    } else if (i === r.step && r.done.includes(p.ingredient)) bar = `<div class="sub" style="margin:8px 0 0;color:var(--green4)">poured</div>`;
-    return card(i, CUP_COLOURS[p.ingredient] || CUP_COLOURS.unknown, `${i + 1}. ${esc(p.ingredient)}`,
-                `${LEVEL_WORDS[p.level] || esc(p.level)} · ${p.seconds} s · from ${cupLabel(p.cup)}`, POUR_STAGES, bar);
+      bar = `<div class="pourbar"><i style="background:${CUP_COLOURS[holds(p.from)] || CUP_COLOURS.unknown};transform:scaleX(${done.toFixed(3)})"></i></div><div class="sub tnum" style="margin:4px 0 0">pouring: ${S.view.countdown.toFixed(1)} of ${p.seconds} s left</div>`;
+    } else if (i === r.step && r.done.includes(i)) bar = `<div class="sub" style="margin:8px 0 0;color:var(--green4)">poured</div>`;
+    return card(i, CUP_COLOURS[holds(p.from)] || CUP_COLOURS.unknown, `${i + 1}. ${LEVEL_WORDS[p.amount] || esc(p.amount)} from ${cupLabel(p.from)}`,
+                `into ${cupLabel(p.into)} · ${p.seconds} s`, POUR_STAGES, bar);
   });
-  cards.push(card(n, CUP_COLOURS.target, `${n + 1}. the drink`, `${cupLabel(plan.target)}${plan.target_guessed ? ", the one nobody named" : ""} → ${r.target_role === "other" ? "someone else" : "the person who asked"}`, LAST_STAGES, ""));
-  plan.skipped.forEach(i => cards.push(`<div class="rstep skipped"><div class="top"><i style="background:${CUP_COLOURS[i] || CUP_COLOURS.unknown}"></i>${esc(i)}<b>skipped</b></div><div class="sub">not on the table</div></div>`));
+  if (plan.present) cards.push(card(n, CUP_COLOURS.empty, `${n + 1}. hand over ${cupLabel(plan.present[0])}`, `to ${esc(plan.present[1])}`, LAST_STAGES, ""));
   setHTML($("rsteps"), cards.join(""));
-  const drink = r.drink && r.drink !== "none" ? (r.drink === "custom" ? "a custom drink" : "a " + esc(r.drink)) : "a drink";
-  $("rsummary").innerHTML = `Making ${drink}${r.heard ? ` <span class="muted">(“${esc(r.heard)}”)</span>` : ""}`;
+  $("rsummary").innerHTML = `${esc(plan.reply)}${r.heard ? ` <span class="muted">(“${esc(r.heard)}”)</span>` : ""}`;
   const finished = Math.min(r.step, n + 1);
-  $("rcount").textContent = r.step < n ? `pour ${r.step + 1} of ${n}` : "all poured: the drink";
+  $("rcount").textContent = r.step < n ? `pour ${r.step + 1} of ${n}` : "all poured";
   $("rbar").style.transform = `scaleX(${(finished / (n + 1)).toFixed(3)})`;
 }
 
@@ -492,9 +485,8 @@ function render() {
     ["Give it to", r.recipient_words !== null ? `“${esc(r.recipient_words || "me")}” → the ${esc(r.target_role)}` : "—"],
     ["Requester", who(r.requester)], ["Others in view", r.others.length ? r.others.map(who).join("; ") : "—"],
     ["Hand-off target", who(r.target)],
-    ["Drink", r.want ? `${esc(r.drink)}: ` + Object.entries(r.want).filter(([, v]) => v !== "none").map(([k, v]) => `${esc(v)} ${esc(k)}`).join(", ") : "—"],
-    ["Cups (left → right)", S.scene.tags.length ? S.scene.tags.map(t => `${esc(t.what)}${t.guessed ? " (guessed)" : ""} @ ${t.pan.toFixed(0)}°`).join(", ") : (S.scene.layout ? `said: “${esc(S.scene.layout)}”` : "— (will ask)")],
-    ["Plan", r.plan ? r.plan.pours.map((s, k) => `<span class="${k < r.step ? "muted" : k === r.step ? "run" : ""}">${esc(s.level)} ${esc(s.ingredient)}</span>`).join(" → ") + ` → hand over cup ${r.plan.target + 1}${r.plan.target_guessed ? " (guessed)" : ""}` : "—"],
+    ["Cups (left → right)", S.scene.tags.length ? S.scene.tags.map(t => `${esc(t.id)} ${esc(t.what)} @ ${t.pan.toFixed(0)}°`).join(", ") : "— (Survey finds them)"],
+    ["Plan", r.plan ? r.plan.pours.map((s, k) => `<span class="${k < r.step ? "muted" : k === r.step ? "run" : ""}">${esc(s.amount)} ${esc(s.from)} → ${esc(s.into)}</span>`).join(", ") + (r.plan.present ? `, then ${esc(r.plan.present[0])} to ${esc(r.plan.present[1])}` : "") : "—"],
     ["Cup locks", S.arm.locks.pitch === null && S.arm.locks.roll === null ? "off" : `pitch ${S.arm.locks.pitch?.toFixed(1) ?? "free"}° (now ${S.arm.locks.pitch_now.toFixed(1)}°), roll ${S.arm.locks.roll?.toFixed(0) ?? "free"}°`],
     ["Grasp attempts", r.attempts]]));
 
@@ -515,7 +507,7 @@ function render() {
     return `<div class="joint"><span>${j}</span><div class="track"><i class="tgt" style="left:${pct(a.target[j])}%"></i><i class="pos" style="left:${pct(a.pos[j])}%"></i></div>
       <span class="mono tnum">${a.pos[j].toFixed(1)}${unit} <span class="muted">${h.temp_c ?? "?"}°C${h.load_pct === undefined ? "" : " · " + h.load_pct.toFixed(0) + "% load"}</span></span>
       <span><button class="btn sm icon" ${dis} onclick="jog('${j}',-5)" title="−5">−</button> <button class="btn sm icon" ${dis} onclick="jog('${j}',5)" title="+5">+</button></span></div>`; }).join(""));
-  setHTML($("poses"), Object.keys(S.poses).map(n => `<div class="pose"><b>${esc(n)}</b>
+  setHTML($("poses"), Object.keys(S.poses).map(n => `<div class="pose"><b>${esc(n.replace(/_/g, " "))}</b>
     <button class="btn sm" ${dis} onclick="post('/api/pose/goto',{name:'${n}'}).catch(()=>{})">Go there</button>
     <button class="btn sm" ${dis} onclick="if(confirm('Overwrite pose ${n} with the arm\\'s current position?'))post('/api/pose/save',{name:'${n}'}).catch(()=>{})">Save current</button>
     <span class="mono muted">${Object.values(S.poses[n]).join(", ")}</span></div>`).join(""));

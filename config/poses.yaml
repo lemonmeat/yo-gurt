@@ -2,23 +2,37 @@
 # Re-teach any of them from the Arm panel of the UI; that rewrites this file.
 # handoff: its gripper value is ignored (the gripper keeps holding the cup).
 idle:
-  shoulder_pan: 0.2
-  shoulder_lift: -90.5
-  elbow_flex: 75.3
-  wrist_flex: 5.5
-  wrist_roll: -90.5
-  gripper: 0.5
+  shoulder_pan: 0.4
+  shoulder_lift: -80.5
+  elbow_flex: 89.8
+  wrist_flex: 16.3
+  wrist_roll: -91.0
+  gripper: 5.6
 survey:
-  shoulder_pan: -0.3
-  shoulder_lift: -59.6
-  elbow_flex: -5.1
+  shoulder_pan: -0.1
+  shoulder_lift: -60.0
+  elbow_flex: -4.4
   wrist_flex: 98.5
-  wrist_roll: -90.5
-  gripper: 35.2
+  wrist_roll: -90.6
+  gripper: 45.0
 handoff:
-  shoulder_pan: 68.7
+  shoulder_pan: 68.3
   shoulder_lift: -55.0
-  elbow_flex: 2.2
-  wrist_flex: 46.4
-  wrist_roll: -93.8
-  gripper: 12.0
+  elbow_flex: 3.1
+  wrist_flex: 46.9
+  wrist_roll: -93.7
+  gripper: 46.8
+grasp:
+  shoulder_pan: -0.3
+  shoulder_lift: -5.4
+  elbow_flex: 86.4
+  wrist_flex: -74.7
+  wrist_roll: -90.5
+  gripper: 70.0
+base_camera_view:
+  shoulder_pan: -7.4
+  shoulder_lift: -92.4
+  elbow_flex: 101.1
+  wrist_flex: -78.3
+  wrist_roll: -90.6
+  gripper: 5.7

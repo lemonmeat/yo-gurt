@@ -13,6 +13,7 @@ arm:
   limit_margin_deg: 3     # stay this far inside the calibrated joint range
   max_lead_deg: 15        # the command may lead the measured position by at most this much
   tolerance_deg: 3        # "arrived" when every joint is this close
+  rest_tolerance_deg: 6   # ... moving to the idle pose: the elbow rests 3-4 deg short of it (Safe Stop on 2026-12-13)
   carry_tolerance_deg: 8  # ... while a cup is held, half a second after the command arrives: the shoulder sags 5-6°
                           # under its weight (Verify went to Safe Stop on "did not reach its target", 2026-12-12)
   max_temp_c: 62          # release torque if any servo gets this hot
@@ -50,33 +51,35 @@ talk:
   volume: 1.0
   echo_s: 0.4             # the microphones ignore this long after the robot stops talking (the room's echo)
   lines:
-    for_requester: Okay, making {drink} for you.
-    for_other: Okay, I'll make {drink} for {recipient}.
-    nobody_else: I can't see {recipient}, so I'll make {drink} for you.
+    looking: Okay, let me look at the cups.
     not_a_request: Sorry, I can only make drinks.
     not_heard: Sorry, I didn't catch that.
     cannot_understand: Sorry, I can't understand commands right now.
-    ask_layout: Which cup has what? For example, the milk is on the left, then the coffee.
-    layout_unclear: Sorry, I didn't get which cup has what. Please say it again.
-    layout_noted: Got it.
-    layout_mismatch: Sorry, {why}. Which cup has what?
-    cannot_make: Sorry, I can't make that, because {why}.
-    making: Adding {ingredients}, in the cup {target}.{missing}
-    adding: Adding {level} {ingredient}.
-    offer_requester: Here's {drink}.
-    offer_other: Here's {drink} for you. Someone asked me to make it.
+    ask_cup: What's in this cup?
+    cup_unclear: Sorry, I didn't get that. What's in this cup?
+    cannot_make: Sorry, I can't do that, because {why}.
+    plan: "{reply}"
+    adding: Adding {amount} {what}.
+    offer_requester: Here you go.
+    offer_other: Here you go. Someone asked me to give you this.
     remind: Please take the cup from my hand.
     taken: Enjoy!
     not_taken: Nobody took the drink, so I'll put it down.
 
-# Drinks: each menu drink is how much of each ingredient goes in (little, normal, lots; left out: none). An order
-# can change any of them ("a latte with extra sugar"); "custom" is only the ingredients the order names.
+# Drinks the language model knows: how much of each ingredient goes in (little, medium, lots). It plans from these.
 menu:
-  coffee: {coffee: normal}
+  coffee: {coffee: medium}
   latte: {coffee: little, milk: lots}
-  cappuccino: {coffee: normal, milk: normal}
-  mocha: {coffee: normal, milk: normal, chocolate: normal}
-  hot chocolate: {milk: lots, chocolate: normal}
+  cappuccino: {coffee: medium, milk: medium}
+  mocha: {coffee: medium, milk: medium, chocolate: medium}
+  hot chocolate: {milk: lots, chocolate: medium}
+
+# The language model that reads every request, what each cup holds, and plans what to do (parse.py): on OpenRouter only, with the key
+# OPENROUTER_API in .env. No key, no network or no credit: the robot says it did not understand.
+# google/gemini-2.5-flash-lite from gurt, 2026-12-13: 16/16 orders in 0.4-0.6 s, ~$0.00007 a call.
+slm:
+  model: google/gemini-2.5-flash-lite
+  timeout_s: 5            # a call slower than this is asked once more, then given up
 
 # The cups on the table all look the same: they are told apart by where they stand (Survey sweeps the table once).
 cups:
@@ -84,10 +87,13 @@ cups:
                           # (someone facing the robot across the table)
   centre_band_deg: 15     # Check counts a sighting only this near the picture's centre (the lens bends the edges)
   same_cup_deg: 8         # sightings this close in pan are the same cup
-  survey_step_deg: 30     # Survey stops to look every this many degrees (a demo has 3 minutes: CLAUDE.md)
+  survey_pan_deg: [-45, 10]   # Survey's sweep stays within this (shoulder_pan, degrees)
+  ask_again_s: 10         # Ask Cup Contents says "What's in this cup?" again after this long with no answer
+  survey_step_deg: 15     # Survey stops to look every this many degrees (30 gave only 3 stops over -15..45:
+                          # a cup near an end was in one picture, not counted, 2026-12-13)
   survey_view_deg: 45     # ... and counts every cup up to this far from the picture's centre (not cut off by its side)
   survey_match_deg: 12    # ... a cup seen this near one already found is that one again (never two boxes of one picture)
-  survey_min_sightings: 2 # ... and a cup needs this many pictures (at 30° steps each is in view of 2-4)
+  survey_min_sightings: 2 # ... and a cup needs this many pictures
   find_looks: 10          # Check looks this many times where the cup should be before looking over the table again
   held_pct: [35, 60]      # Verify: the gripper stopped this far open counts as holding the cup. It is sent to
                           # grasp.squeeze_pct (45) so as not to crush it: shut around the cup or not, it stops
@@ -116,7 +122,6 @@ pour:
                           # cup over the target and tips it until roll is tilt_deg over, then the same timed hold
   task: Pour into the cup.   # task string stored with pour demonstrations
   duration_s: 20          # act: the most the pour policy may take to tip the cup
-  order: [coffee, chocolate, milk, sugar]   # pouring order
   carry_height_m: 0.26    # carried this high, above the other cups (0.20 knocked them over, 2026-12-12; 0.26 is
                           # within reach of the wrist at every cup distance from 20 to 40 cm)
   height_m: 0.235         # held this high over the target cup to pour (0.18, then 0.205 hit the target cup with the
@@ -137,11 +142,7 @@ pour:
   roll_sign: 1            # ... this way (+1: wrist_roll up)
   tilt_speed_dps: 40
   retreat_m: 0.06         # after letting go, draw the jaws back this far along the gripper before lifting
-  seconds:                # how long the cup stays tipped, per ingredient and amount (measure with each one)
-    coffee: {little: 1.0, normal: 2.0, lots: 3.0}
-    milk: {little: 1.0, normal: 2.0, lots: 3.0}
-    chocolate: {little: 1.0, normal: 2.0, lots: 3.0}
-    sugar: {little: 0.7, normal: 1.4, lots: 2.0}
+  seconds: {little: 1.0, medium: 2.0, lots: 3.0}   # how long the cup stays tipped, per amount
   # Scripted pour by flow (pourflow.py): tip fast to just before a full cup would pour, creep until the flow box sees
   # the liquid reach the lip, then follow the volume down at rate_ml_s for the recipe's seconds. The angle the flow
   # starts at says how full the cup is, so a full and a half-empty cup pour the same amount. Off: the timed hold at
@@ -175,14 +176,14 @@ pour:
     save_crops: true      # save the flow box of every frame under data/pour_flow/ (calibrating; turn off after)
 
 wake:
-  threshold: null         # null = use the threshold saved with the trained model
+  threshold: 0.9          # null = use the threshold saved with the trained model (0.775)
   frames: 2               # consecutive 100 ms windows above threshold needed to fire
 
 listen:
   pre_roll_s: 0.2         # audio kept from just before the wake word fired
   no_speech_timeout_s: 4  # nothing said after the wake word -> back to Idle
   end_silence_s: 0.9      # this much quiet ends the command
-  max_command_s: 8
+  max_command_s: 5        # a command is cut off this long after the wake word
   follow_speed_dps: 60    # how fast the arm turns to face the voice
   audio_sigma_deg: 20     # how far a face may sit from the voice's direction and still be the speaker
 

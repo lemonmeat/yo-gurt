@@ -9,10 +9,13 @@ grasp:
 pour:
   mode: scripted
 
-# Cups come from the ready-made COCO YOLO11s (`python -m yogurt.train.detector pretrained`, renamed), its own "cup"
-# class only, on the CPU: no Hailo, no yogurt detector, nothing trained on our pictures yet.
+# Cups come from YOLO11s fine-tuned on our wrist pictures (models/cup_detector/README.md), compiled for the AI HAT+ 2
+# (Hailo-10H) on the laptop, 2026-12-13. On 184 labelled wrist pictures: recall 0.97, precision 0.99, 29 ms a
+# picture, against 0.87 / 0.85 / 34 ms for the stock COCO yolo11s_coco.hef. (Those pictures were also trained on,
+# so the held-out score in the README is the fairer one.) Falls back to cup_finetuned.onnx (the same model, linked
+# to yogurt_detector.onnx) on the CPU if the HAT fails.
 models:
-  yogurt_detector: models/yolo11s_coco.onnx
+  yogurt_detector: models/cup_detector/cup_finetuned.hef
 
 check:
   labels: [cup]

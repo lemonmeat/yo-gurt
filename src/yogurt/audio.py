@@ -238,18 +238,42 @@ class WakeWord:
 
 
 class Transcriber:
-    """faster-whisper, loaded in the background so the UI comes up immediately."""
+    """Speech to text, loaded in the background so the UI comes up immediately. Whisper on the AI HAT+ 2 when
+    asr.hailo names a .hef from Hailo's GenAI Model Zoo (Whisper-Base: 0.3-0.6 s a command on gurt, 2026-12-13),
+    else faster-whisper on the CPU (4-5 s a command, up to 30 s while the app keeps the CPU busy); the CPU is also
+    the fallback when the HEF will not load."""
 
     def __init__(self, cfg):
         self.cfg, self.model, self.error = cfg.asr, None, None
+        self.engine = ""        # what transcribes, for the status panel
+        self.hailo = False
+        self._lock = threading.Lock()
         threading.Thread(target=self._load, name="asr-load", daemon=True).start()
 
     def _load(self) -> None:
+        if hef := self.cfg.get("hailo"):
+            try:
+                from hailo_platform import HailoSchedulingAlgorithm, VDevice
+                from hailo_platform.genai import Speech2Text
+
+                from . import config
+
+                params = VDevice.create_params()
+                params.scheduling_algorithm = HailoSchedulingAlgorithm.ROUND_ROBIN   # shares the chip (infer.py)
+                params.group_id = "SHARED"
+                self._device = VDevice(params)
+                self.model = Speech2Text(self._device, str(config.path(hef)))
+                self.hailo, self.engine = True, f"{Path(hef).stem} on the AI HAT+ 2"
+                log.info("speech-to-text model '%s' ready", self.engine)
+                return
+            except Exception as e:
+                log.warning("speech-to-text on the AI HAT+ 2 failed (%s): using the CPU instead", e)
         try:
             from faster_whisper import WhisperModel
 
             self.model = WhisperModel(self.cfg.model, device="cpu", compute_type=self.cfg.compute_type)
-            log.info("speech-to-text model '%s' ready", self.cfg.model)
+            self.engine = f"{self.cfg.model} on the CPU"
+            log.info("speech-to-text model '%s' ready", self.engine)
         except Exception as e:
             self.error = f"could not load speech-to-text model '{self.cfg.model}': {e}"
             log.error(self.error)
@@ -257,6 +281,17 @@ class Transcriber:
     def transcribe(self, audio: np.ndarray) -> str:
         if self.model is None:
             raise RuntimeError(self.error or "speech-to-text model is still loading")
+        if self.hailo:
+            # Only the speech: given silence or noise, Whisper makes words up ("I'm going to put the video on.").
+            from faster_whisper.vad import get_speech_timestamps
+            from hailo_platform.genai import Speech2TextTask
+
+            speech = get_speech_timestamps(audio)
+            if not speech:
+                return ""
+            clip = np.ascontiguousarray(audio[speech[0]["start"]:speech[-1]["end"]], np.float32)
+            with self._lock:   # one transcription at a time on the chip
+                return self.model.generate_all_text(clip, Speech2TextTask.TRANSCRIBE, "en").strip()
         segments, _ = self.model.transcribe(
             audio, language="en", beam_size=5, vad_filter=True, condition_on_previous_text=False,
             initial_prompt="Yo, gurt, give me the yogurt.",  # spells the words we expect

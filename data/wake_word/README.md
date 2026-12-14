@@ -1,7 +1,8 @@
 # Wake word: "Yo, gurt"
 
 The detector listens to the last 1.5 s of sound, ten times a second, and has to tell the wake phrase
-from everything else people say near the robot, including the word "yogurt".
+from everything else people say near the robot. "Yo, gurt" and plain "yogurt" both wake it: never record
+anything with "yogurt" in it as a negative.
 
 ## Record (Lab → Wake word)
 
@@ -12,8 +13,8 @@ itself (the arrows skip one), and shows the progress towards the numbers below.
 
 | Label | What to say | How many |
 |---|---|---|
-| **positive** | *Only* the wake phrase, once per clip, the way the UI shows it (normal, quiet, loud, slow, fast). | 150 or more, from at least 4 people |
-| **negative** | The phrase shown: "yogurt", "give me the yogurt", "yo", "your gut", … Similar-sounding phrases matter most. | 300 or more, same people |
+| **positive** | *Only* the wake phrase, once per clip, the way the UI shows it: "Yo, gurt" or "yogurt" (normal, quiet, loud, slow, fast). Nothing after it: clips longer than one short phrase are skipped in training. | 150 or more, from at least 4 people |
+| **negative** | The phrase shown: "yo", "gurt", "your gut", "yo, Kurt", … Similar-sounding phrases matter most; none may contain "yogurt". | 300 or more, same people |
 | **background** | Nothing: set the length to 30–60 s and let the room be itself. Include talking nearby, and a few clips while the arm is moving (servo noise). | 10 minutes or more in total |
 
 Tips

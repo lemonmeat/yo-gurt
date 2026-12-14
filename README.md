@@ -15,8 +15,7 @@ detector's boxes) and wake-word clips (record, play, relabel, delete).
 
 ```bash
 uv sync                                    # Python 3.12+, installs everything the robot needs
-brew install ollama                        # the local language model server (Linux: see "Raspberry Pi")
-brew services start ollama && ollama pull gemma3:1b
+echo 'OPENROUTER_API=<key>' > .env         # the language model that reads orders and what each cup holds (config slm)
 uv run python -m piper_tts.download_voices en_US-lessac-medium --download-dir models/piper   # spoken replies
 uv sync --extra train                      # only on the machine that trains/exports models
 uv run python -m yogurt.train.detector pretrained   # writes the ready-made detector to models/
@@ -45,7 +44,9 @@ picture on the Pi's CPU, which is why Survey stops to look only every 30° (`cup
 |---|---|---|---|
 | **Idle** | Rests in the `idle` pose, listening for "Yo, gurt". | `wake_word.onnx` (you train it) | **Wake** button, or type a command |
 | **Listen** | Records the command. Estimates who is speaking from the two microphones (time difference → bearing) and from mouth movement on each face; turns the arm to face them. No speech in 4 s → Idle. | YuNet face detector (bundled) | — |
-| **Parse** | Speech → text → "is this a yogurt request, and for whom?" "me" → the requester; "him/her/a name" → the other person nearest the requester. Says back what it understood ("Okay, I'll bring the yogurt to your sister.") or why it will not act. | faster-whisper, `gemma3:1b` via Ollama, Piper voice | type the command |
+| **Parse** | Speech → text → "is this a request for the robot?" Then Survey and Ask Cup Contents make sure every cup is known, and the language model plans the request from the world (cups by id and what each holds, people by face id): pours from cup to cup (little, medium, lots), then at most one cup handed to one person. The robot says the plan's reply. | Whisper (on the AI HAT+ 2 on the Pi), `google/gemini-2.5-flash-lite` on OpenRouter, Piper voice | type the command |
+| **Survey** | Sweeps the wrist camera over `cups.survey_pan_deg` (-15° to +45°), finds every cup and matches each with the world view: a cup within `cups.survey_match_deg` of one seen before holds what that one held. Every cup known → plans the drink. | cup detector | **Cup here / Cups done** |
+| **Ask Cup Contents** | Points the wrist camera at each cup it does not know and asks "What's in this cup?"; waits until it is told (asks again every `cups.ask_again_s`). The answer (an ingredient, empty = the cup the drink is made in, or something else) is kept for the next drinks. **Forget cups** clears it all. | `google/gemini-2.5-flash-lite` on OpenRouter | type the answer |
 | **Check** | Raises the wrist camera, sweeps left → right until it sees a cup, then turns until the cup is centred. That is the pre-grasp pose. Nothing found → Idle. | `yogurt_detector.onnx` | **Yogurt centred** button |
 | **Grasp** | `grasp.mode: scripted-cup`: from the grasp pose, turned `grasp.cup.pan_offset_deg` from where Check centred the cup, moves the jaw tips straight in at one height and one gripper angle until the bottom-right of the wrist picture is white (the cup is in the jaws); closes and lifts. `grasp.mode: act`: runs the ACT policy for `grasp.duration_s`. | scripted-cup: none. act: `models/act_grasp/` (you train it) | grasp by hand, **Grasp done** |
 | **Verify** | Lifts the cup in front of the wrist camera and asks "is it held?". No → back to Check, for as long as it takes. | `grasp_verify.onnx` (you train it) | **Held / Not held** |
@@ -146,10 +147,8 @@ framing, and it will also fire on mugs. Treat it as a way to get started and tra
 ```bash
 sudo apt install libportaudio2                # microphone and loudspeaker
 curl -LsSf https://astral.sh/uv/install.sh | sh
-curl -fsSL https://ollama.com/install.sh | sh && ollama pull gemma3:1b
 git clone <this repo> && cd yo-gurt && uv sync
-echo 'OPENROUTER_API=<key>' > .env  # optional: orders and layouts read by a hosted model in
-                                    # ~0.5 s instead of 11-53 s (config slm.order, slm.layout)
+echo 'OPENROUTER_API=<key>' > .env  # required: orders and cup contents are read on OpenRouter (config slm)
 # copy models/ from the laptop, then:
 uv run yogurt pi          # http://<pi-address>:8080 from the laptop, gurt / gurt
 ```
@@ -199,9 +198,9 @@ where `<yaml>` lists the calibration pictures (the `hailo` mode writes one to
 
 - **Classifiers** could follow the same route (`format=hailo` supports classification models), but they
   are not YOLO models, so they would need Hailo's compiler directly. They are cheap on the CPU: leave them.
-- The wake word, speech-to-text, language model and ACT policy stay on the CPU. The HAT+ 2 can also
-  serve the language model through `hailo-ollama` (set `slm.url` to it, and start it with
-  `HAILO_OLLAMA_VDEVICE_GROUP_ID=SHARED` so it shares the chip with the detector).
+- The wake word and ACT policy stay on the CPU; speech-to-text runs on the HAT+ 2 (asr.hailo); the language
+  model runs on OpenRouter. Hailo's own small language models (Llama3.2-1B and others) read 5 of 16 orders
+  right in about 7 s a sentence (2026-12-13), against 16 of 16 in 0.5 s on OpenRouter: not used.
 
 ## Files
 
