@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 from aiohttp import web
 
-from . import basedist, calibration, collect, config, lab, overlay
+from . import basedist, calibration, collect, config, lab, overlay, vision
 from .arm import JOINTS, Arm
 from .audio import Mic
 from .cameras import Camera
@@ -321,6 +321,56 @@ def make_app(cfg, brain: Brain) -> web.Application:
             return await asyncio.to_thread(lookup, *args)
         except (LookupError, ValueError):
             raise web.HTTPNotFound() from None
+
+    def test_model(name: str, frame) -> dict:
+        started = time.monotonic()
+        shown = frame.copy()
+        status = brain.models.get(name)
+        if name in ("yogurt_detector", "base_detector"):
+            detector = brain.detector if name == "yogurt_detector" else brain.base_detector
+            if detector is None:
+                raise RuntimeError(f"{name} is not loaded: {status}")
+            found = detector.detect(frame, cfg.check.confidence, sorted(detector.names.values()))
+            for d in found:
+                x1, y1, x2, y2 = d.box
+                cv2.rectangle(shown, (x1, y1), (x2, y2), (0, 165, 255), 3)
+                cv2.putText(shown, f"{d.label} {d.score:.0%}", (x1 + 4, y1 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                            (0, 165, 255), 2)
+            result = ", ".join(f"{d.label} {d.score:.0%}" for d in found) or f"nothing at {cfg.check.confidence:.0%} or more"
+        elif name in ("grasp_verify", "handoff_grab"):
+            model = brain.verifier if name == "grasp_verify" else brain.grab_model
+            if model is None:
+                raise RuntimeError(f"{name} is not loaded: {status}")
+            box = getattr(model, "gripper_box", None)
+            if box:
+                x1, y1, x2, y2 = vision.gripper_box_pixels(frame.shape[1], frame.shape[0], box)
+                cv2.rectangle(shown, (x1, y1), (x2, y2), (0, 165, 255), 3)
+            result = f"P({'held' if name == 'grasp_verify' else 'grabbed'}) = {model.prob(frame):.0%}"
+        elif name in ("act_grasp", "act_pour"):
+            policy = brain.policy if name == "act_grasp" else brain.pour_policy
+            if policy is None:
+                raise RuntimeError(f"{name} is not loaded: {status}")
+            if brain.state not in ("IDLE", "SAFE_STOP"):
+                raise RuntimeError("the arm policies can only be tried in Idle or Safe Stop")
+            now = dict(brain.arm.pos)
+            policy.reset(survey=frame, start_pan=now["shoulder_pan"])
+            target = policy.act(frame, now)
+            policy.reset(survey=frame, start_pan=now["shoulder_pan"])
+            result = "next targets: " + ", ".join(f"{j} {target[j]:+.1f} (now {now[j]:+.1f})" for j in JOINTS)
+        else:
+            raise RuntimeError(f"{name} cannot be tested on a picture")
+        jpeg = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+        return {"result": result, "ms": round((time.monotonic() - started) * 1000),
+                "image": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}
+
+    @routes.post("/api/lab/test")
+    async def lab_test(request):
+        body = await request.json()
+        camera = brain.base if body["camera"] == "base" else brain.wrist
+        frame = camera.read()
+        if frame is None:
+            raise RuntimeError(f"the {body['camera']} camera gives no picture: {camera.error}")
+        return web.json_response(await asyncio.to_thread(test_model, body["model"], frame))
 
     @routes.get("/api/lab/calibration")
     async def lab_calibration(request):

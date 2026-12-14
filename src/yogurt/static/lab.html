@@ -325,6 +325,7 @@
     <button data-tab="images">Wrist images <span class="live" id="tab-cap" hidden title="Saving pictures"></span></button>
     <button data-tab="wake">Wake word</button>
     <button data-tab="calibration">Calibration</button>
+    <button data-tab="models">Models</button>
   </nav>
   <div class="grow"></div>
   <span class="pill" id="robot-pill" title=""><i></i><span>…</span></span>
@@ -547,6 +548,29 @@
   <div class="card">
     <div class="ihead" id="w-head"></div>
     <div class="cliplist"><table class="clips"><tbody id="w-rows"></tbody></table></div>
+  </div>
+</main>
+
+<!-- ============================== models ============================== -->
+<main id="models" hidden>
+  <div class="toolbar">
+    <h2><svg class="i" style="color:var(--orange)"><use href="#i-cam"/></svg>Models — try each on the current view</h2>
+    <div class="grow"></div>
+  </div>
+  <div class="cols2">
+    <div class="card pad">
+      <div class="ctitle">Current view</div>
+      <div class="recrow" style="margin-bottom:8px"><span class="dim">Camera</span>
+        <select class="picker" id="m-cam" aria-label="Camera to test on"><option value="wrist">Wrist camera</option><option value="base">Base camera</option></select></div>
+      <div class="feedbox"><img id="m-feed" alt="camera"><span class="tag" id="m-feedtag"></span></div>
+      <div class="ctitle mt">Models</div>
+      <div id="m-list"></div>
+    </div>
+    <div class="card pad">
+      <div class="ctitle">Result</div>
+      <div class="feedbox"><img id="m-shot" alt="the picture the model was tried on"></div>
+      <div class="hint" id="m-result" style="font-size:13px;margin-top:8px">Press Test on a model: it looks at the picture the camera gives at that moment.</div>
+    </div>
   </div>
 </main>
 
@@ -843,7 +867,7 @@ document.querySelectorAll(".overlay").forEach(o => {
 
 // ---------------------------------------------------------------- tabs and addresses
 // #grasp/<dataset>/<episode> · #images/<dataset>/<label>/<burst> · #wake/<filter>
-const TABS = ["grasp", "images", "wake", "calibration"];
+const TABS = ["grasp", "images", "wake", "calibration", "models"];
 function readHash() {
   const parts = location.hash.slice(1).split("/").filter(x => x !== "").map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   return TABS.includes(parts[0]) ? {tab:parts[0], rest:parts.slice(1)} : {tab:"grasp", rest:parts};
@@ -878,21 +902,24 @@ function render() {
   else if (view === "images") renderImagesLive();
   else if (view === "wake") renderWakeLive();
   else if (view === "calibration") renderCalibLive();
+  else if (view === "models") renderModelsLive();
 }
 
 function setView(v) {
   if (v === view) return;
   const was = view;
   view = v;
-  [["browse", "grasp"], ["record", "record"], ["images", "images"], ["wake", "wake"], ["calibration", "calibration"]].forEach(([id, name]) => $(id).hidden = v !== name);
+  [["browse", "grasp"], ["record", "record"], ["images", "images"], ["wake", "wake"], ["calibration", "calibration"], ["models", "models"]].forEach(([id, name]) => $(id).hidden = v !== name);
   if (was === "grasp") pauseVideo();
   if (was === "wake") stopClip();
   if (v !== "record") feed(false);
   imageFeed(v === "images");
+  modelFeed(v === "models");
   if (v === "grasp") loadDatasets();
   if (v === "images") { writeHash("images", iset ? dsOf(iset) : null, iset ? lbOf(iset) : null, burst); loadImages(); }
   if (v === "wake") { writeHash("wake", wfilter === "all" ? null : wfilter); loadWake(); }
   if (v === "calibration") { writeHash("calibration"); loadCalib(); }
+  if (v === "models") writeHash("models");
 }
 
 // ---------------------------------------------------------------- sounds (LeLab's cues)
@@ -1863,6 +1890,33 @@ function burstName(name) {
   if (!m) return name;
   const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
   return d.toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit"}) + (m[7] ? ` (${m[7].slice(1)})` : "");
+}
+const TESTABLE = [["yogurt_detector", "Cup detector"], ["base_detector", "Base camera cup detector"],
+  ["grasp_verify", "Grasp verify"], ["handoff_grab", "Hand-off grab"], ["act_grasp", "ACT grasp policy"], ["act_pour", "ACT pour policy"]];
+let testing = null;
+$("m-cam").value = localStorage.getItem("yogurt.lab.mcam") || "wrist";
+$("m-cam").onchange = () => { localStorage.setItem("yogurt.lab.mcam", $("m-cam").value); modelFeed(true); };
+function modelFeed(on) {
+  const img = $("m-feed"), cam = $("m-cam").value, want = location.origin + "/video/" + cam;
+  $("m-feedtag").textContent = `live ${cam} camera`;
+  if (on && img.getAttribute("src") !== want) img.src = want;
+  if (!on && img.getAttribute("src")) img.removeAttribute("src");
+}
+$("m-list").innerHTML = TESTABLE.map(([id, name]) => `<div class="recrow" style="margin-bottom:8px;align-items:flex-start">
+  <button class="btn sm" data-test="${id}">Test</button><div><b>${name}</b><div class="hint" id="m-st-${id}" style="font-size:12px"></div></div></div>`).join("");
+document.querySelectorAll("[data-test]").forEach(b => b.onclick = async () => {
+  testing = b.dataset.test;
+  $("m-result").textContent = "Trying it…";
+  try {
+    const r = await post("/api/lab/test", {model:testing, camera:$("m-cam").value});
+    $("m-shot").src = r.image;
+    $("m-result").innerHTML = `<b>${esc(TESTABLE.find(t => t[0] === testing)[1])}</b> on the ${esc($("m-cam").value)} camera: ${esc(r.result)} <span class="dim">(${r.ms} ms)</span>`;
+  } catch (e) { $("m-result").textContent = e.message; }
+  testing = null;
+});
+function renderModelsLive() {
+  TESTABLE.forEach(([id]) => $("m-st-" + id).textContent = S.models[id] || "not loaded");
+  document.querySelectorAll("[data-test]").forEach(b => b.disabled = testing !== null);
 }
 function imageFeed(on) {
   const img = $("i-feed"), cam = $("i-cam").value, want = location.origin + "/video/" + cam;
