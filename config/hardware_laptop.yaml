@@ -46,6 +46,8 @@ mic:
 models:
   wake_word: models/wake_word.onnx
   yogurt_detector: models/yogurt_detector.onnx
+  base_detector: models/base_detector.onnx   # stock COCO yolo11s, CPU: the base camera's cup distance in Carry. The
+                          # wrist-trained cup model does not see cups from the base camera (2026-12-14)
   grasp_verify: models/grasp_verify.onnx
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp           # LeRobot pretrained_model directory

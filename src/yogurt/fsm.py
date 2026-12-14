@@ -6,7 +6,7 @@
 
 plus Safe Stop (freeze, servos powered) and Killed (everything disconnected). From the end of a grasp until the cup
 is let go, the arm keeps it upright (Arm.lock_pitch, Arm.lock_roll); only Pour turns wrist_roll, to tip it.
-Without a recipe plan (a Lab recording session, the autopilot), Check sweeps for any cup and Verify / Handoff /
+Without a recipe plan (a Lab recording session), Check sweeps for any cup and Verify / Handoff /
 Put back work as they did for the yogurt.
 
 Each state is one coroutine that returns the name of the next state. The UI can force any state
@@ -34,11 +34,10 @@ import numpy as np
 
 from . import audio, basedist, config, dart, infer, kinematics, lab, pourflow, vision
 from .arm import BODY, Arm, ArmError
-from .autopilot import AttemptRecorder, Autopilot, free_mb, place_roll
 from .collect import ImageCapture
 from .cupmap import CupMap
 from .grasp import HeldRule, white_fraction
-from .parse import Command, Plan, language_model, make_plan, parse_command, parse_cup_contents
+from .parse import Command, Plan, language_model, make_plan, parse_command
 from .talk import Talker
 
 log = logging.getLogger("yogurt.fsm")
@@ -64,15 +63,11 @@ def policy_name(folder: str) -> str:
 SCRIPTED = {"scripted-cup": "the scripted cup grasp (straight in)"}   # no model
 
 STATES = ["IDLE", "LISTEN", "PARSE", "SURVEY", "ASK_CUP_CONTENTS", "CHECK", "GRASP", "VERIFY", "CARRY", "POUR", "PUT_BACK",
-          "HANDOFF", "RETURN", "PLACE", "RECOVER", "SAFE_STOP", "KILLED"]
+          "HANDOFF", "RETURN", "SAFE_STOP", "KILLED"]
 SESSION_STATES = ("CHECK", "GRASP", "SAFE_STOP")  # a recording session survives only these
 # States that use faces, in which the wrist camera looks for them too (Check, Grasp, Verify: it watches the cup).
 WRIST_FACE_STATES = ("IDLE", "LISTEN", "PARSE", "HANDOFF")
 YOGURT_LABELS = ["yogurt", "cup", "bowl"]  # "yogurt" from our fine-tuned detector, the others from COCO
-
-
-class CupNotHeld(Exception):
-    """Carry found the jaws empty once up at carry height (Brain._cup_still_held)."""
 
 
 @dataclass
@@ -152,7 +147,6 @@ class Request:
     yogurt_pan: float | None = None             # where the cup was found
     grasp_pose: dict | None = None              # arm pose when the gripper closed: where to put it back
     attempts: int = 0                           # grasp attempts so far
-    autopilot: bool = False                     # started by the autopilot: ends in Idle once the autopilot stops
     centre_failures: int = 0
     # Doing a plan
     plan: Plan | None = None
@@ -203,12 +197,6 @@ class Brain:
         self.tracking = 0                         # how many tracked wrist feeds are open
         self.switching_policy = False
         self.switching_detector = False   # use_detector is loading one
-        self.autopilot = Autopilot()               # unattended grasp-and-place cycles (autopilot.py)
-        self._recoveries = 0   # RECOVERs since the last successful attempt (the autopilot stops after 3)
-        self.recorder: AttemptRecorder | None = None   # the grasp attempt being recorded, until Verify judges it
-        self._held_rule_fired = False
-        self._act_driving = False    # the ACT policy is sending the arm's targets (and records its own steps)
-        self._cooling = False
         self._detected_stamp = 0.0   # the wrist frame _detect last looked at: each frame is looked at once
         self.load_models()
         threading.Thread(target=self._warm_up_language_model, name="slm-warm-up", daemon=True).start()
@@ -239,14 +227,17 @@ class Brain:
         attempt = self._load_model
         self.wake = attempt("wake_word", lambda f: audio.WakeWord(f, self.cfg.wake.threshold))
         self._load_detector()
+        self.base_detector = attempt("base_detector", lambda f: vision.YogurtDetector(infer.load(f), ["cup"]))
         if self.cfg.verify.mode == "model":
             self.verifier = attempt("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
+        elif self.cfg.verify.mode == "detector":
+            self.verifier = self._held_cup_verifier()
         else:   # scripted verify: the cube-trained model is not loaded, let alone used
             self.verifier = None
             self.models["grasp_verify"] = "not used: scripted verify chosen (no model needed)"
         self.grab_model = attempt("handoff_grab", lambda f: vision.Classifier(infer.load(f)))
         for name, model in (("grasp_verify", self.verifier), ("handoff_grab", self.grab_model)):
-            if model is not None and model.gripper_box != dict(self.cfg.gripper_box):
+            if isinstance(model, vision.Classifier) and model.gripper_box != dict(self.cfg.gripper_box):
                 trained_on = model.gripper_box or "the whole picture"
                 self.models[name] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
         if self.cfg.grasp.mode == "act":
@@ -401,10 +392,21 @@ class Brain:
                               "cameras": ["wrist"]}, *found],
                 "current": current, "switching": self.switching_policy}
 
+    def _held_cup_verifier(self):
+        """Verify with the cup detector's held_cup label; None (and why, in models) if the loaded detector has none."""
+        if self.detector is None or "held_cup" not in self.detector.names.values():
+            self.models["grasp_verify"] = ("the loaded cup detector has no held_cup label: box held cups in the Lab's "
+                                           "Cup detector set, retrain it and load it")
+            return None
+        self.models["grasp_verify"] = "ready: the cup detector's held_cup label"
+        return vision.HeldCup(lambda: self.detector)
+
     def verify_modes(self) -> dict:
-        """The Verify choices for the UI: the scripted check (no model) or the trained grasp_verify model."""
-        return {"options": [{"id": "scripted", "name": "Scripted verify (gripper box white, no model)"},
-                            {"id": "model", "name": "Trained verify model (trained on a cube)"}],
+        """The Verify choices for the UI: the scripted check (no model), the trained grasp_verify classifier or the
+        cup detector's held_cup label."""
+        return {"options": [{"id": "scripted", "name": "Scripted verify (gripper position, no model)"},
+                            {"id": "model", "name": "Trained grasp_verify classifier"},
+                            {"id": "detector", "name": "Cup detector's held_cup label"}],
                 "current": self.cfg.verify.mode, "status": self.models.get("grasp_verify", "")}
 
     def use_verify_mode(self, choice: str) -> None:
@@ -412,18 +414,24 @@ class Brain:
         thread. Only in Idle or Safe Stop."""
         if self.state not in ("IDLE", "SAFE_STOP"):
             raise RuntimeError("choose the verify method in Idle or Safe Stop")
-        if choice not in ("scripted", "model"):
+        if choice not in ("scripted", "model", "detector"):
             raise ValueError(f"unknown verify method {choice!r}")
+        if choice == "detector" and (self.detector is None or "held_cup" not in self.detector.names.values()):
+            raise RuntimeError("the loaded cup detector has no held_cup label yet: box held cups in the Lab's Cup "
+                               "detector set, retrain it and load it")
         self.cfg.verify["mode"] = choice
         if choice == "scripted":
             self.verifier = None
             self.models["grasp_verify"] = "not used: scripted verify chosen (no model needed)"
+        elif choice == "detector":
+            self.verifier = self._held_cup_verifier()
         else:
             self.verifier = self._load_model("grasp_verify", lambda f: vision.Classifier(infer.load(f)))
             if self.verifier is not None and self.verifier.gripper_box != dict(self.cfg.gripper_box):
                 trained_on = self.verifier.gripper_box or "the whole picture"
                 self.models["grasp_verify"] = f"ready, but trained on {trained_on}, not gripper_box: retrain"
-        self.say(f"verify is now the {'scripted check' if choice == 'scripted' else 'trained model'}")
+        self.say("verify is now " + {"scripted": "the scripted check", "model": "the trained classifier",
+                                     "detector": "the cup detector's held_cup label"}[choice])
 
     def use_grasp_policy(self, choice: str) -> None:
         """Grasp with this policy folder or "scripted-cup" from now on (an id from grasp_policies). Blocks while the policy loads (a few seconds): call it
@@ -654,12 +662,6 @@ class Brain:
                             raise  # the program is shutting down
                     except ArmError as e:
                         following, why = ("SAFE_STOP" if self.arm.connected else "KILLED"), f"arm problem: {e}"
-                        # Unattended, a move that fell a few degrees short (the stretched-out arm sagging, the cube
-                        # pressed on the table) is worth one careful recovery rather than a stop for the night.
-                        if (self.autopilot.enabled and self.arm.connected and self.arm.torque
-                                and "did not reach its target" in str(e) and self._recoveries < 3):
-                            self._recoveries += 1
-                            following = "RECOVER"
                     except Exception as e:
                         log.exception("state %s failed", self.state)
                         following, why = "SAFE_STOP", f"{type(e).__name__}: {e}"
@@ -713,13 +715,16 @@ class Brain:
             await asyncio.sleep(0.03)
             if self.state != "GRASP" and self.base.stamp != seen_base and (frame := self.base.read()) is not None:
                 seen_base = self.base.stamp
+                if self.capture.camera == "base":
+                    self.capture.offer(frame)
                 taken = seen_base - self.cfg.base_camera.latency_s
                 started = time.monotonic()
                 await asyncio.to_thread(self.faces.update, frame, lambda bearing, at=taken: self.to_pan(bearing, at))
                 self.base_face_perf.add((time.monotonic() - started) * 1000)
             if self.wrist.stamp != seen_wrist and (frame := self.wrist.read()) is not None:
                 seen_wrist = self.wrist.stamp
-                self.capture.offer(frame)
+                if self.capture.camera == "wrist":
+                    self.capture.offer(frame)
             if not self.arm.connected and self.state != "KILLED" and self._forced is None:
                 # the arm dropped out by itself (overheated servo, pulled cable, never connected)
                 self._forced, self._why = "KILLED", self.arm.fault or "arm disconnected"
@@ -799,10 +804,6 @@ class Brain:
             if self.take("calibrate_lens"):
                 await self._calibrate_lens()
             now = time.monotonic()
-            if self.autopilot.enabled and now - entered > 1.5 and self._autopilot_ready():
-                self.say(f"autopilot: attempt {self.autopilot.done + 1} of {self.autopilot.attempts}")
-                self.request.autopilot = True
-                return "CHECK"
             typed = self.take("command")
             if self.take("wake") or typed:
                 self.request.wake_at, self.request.heard = now, typed
@@ -810,8 +811,6 @@ class Brain:
                 return "LISTEN"
             if self.wake is None:
                 self.detail = "Wake-word model not trained yet: press Wake (or type a command) to stand in for it."
-            elif self.autopilot.enabled:
-                pass   # _autopilot_ready keeps the detail
             elif self.mic.error:
                 self.detail = f"Microphone unavailable ({self.mic.error}): press Wake or type a command."
             elif now < self.mic.deaf_until + audio.WAKE_WINDOW_S:  # the robot's own words are still in the window
@@ -896,15 +895,14 @@ class Brain:
             self.talk("cannot_understand")
             return "IDLE"
         request.command = command
-        if command.kind != "task":
-            if request.heard.strip():
-                self.say("that was not a request for the robot")
-                self.talk("not_a_request")
-            else:
-                self.say("no words were made out in the command")
-                self.talk("not_heard")
+        if not request.heard.strip():
+            self.say("no words were made out in the command")
+            self.talk("not_heard")
             return "IDLE"
-        self.talk("looking")
+        self.talk("reply", text=command.reply)
+        if command.kind != "task":
+            self.say("that was not a request for the robot")
+            return "IDLE"
         return "SURVEY"
 
     async def _hear(self, what: str) -> str | None:
@@ -952,42 +950,31 @@ class Brain:
 
     async def _ask_cup_contents(self) -> str:
         """Point the wrist camera at each cup the world view does not know, left to right, ask "What's in this cup?"
-        and wait for as long as it takes for an answer the language model can read (spoken, or typed in the UI),
-        asking again every cups.ask_again_s of silence. Each answer goes into the world view, kept for the next
-        requests."""
+        and wait for as long as it takes for an answer (spoken, or typed in the UI), asking again every
+        cups.ask_again_s of silence. Each answer goes into the world view as said, kept for the next requests: the
+        language model reads it when it plans."""
         scene = self.scene
         while "unknown" in scene.cups:
             k = scene.cups.index("unknown")
             name = f"cup {scene.ids[k]} (pan {scene.pans[k]:+.0f}°)"
             self.detail = f"Turning to {name} to ask what is in it."
             await self.arm.goto(self.pose("survey", pan=scene.pans[k]))
-            line, asked = "ask_cup", None
+            asked = None
             while scene.cups[k] == "unknown":
                 if asked is None or time.monotonic() - asked >= self.cfg.cups.ask_again_s:
-                    self.talk(line)
+                    self.talk("ask_cup")
                     asked = time.monotonic()
                 try:
                     text = await self._hear(f"what is in {name}")
-                    if not text or not text.strip():
-                        continue   # nobody answered: keep listening
-                    self.say(f"{name}: “{text}”")
-                    self.detail = f"Asking the language model what “{text}” says is in {name}…"
-                    what = await asyncio.to_thread(parse_cup_contents, text, self.language_model)
-                    self.slm_status = f"ready ({self.language_model.name})"
-                except RuntimeError as e:   # speech-to-text not loaded, or OpenRouter not answering
-                    if "OpenRouter" in str(e):
-                        self.slm_status = str(e)
+                except RuntimeError as e:   # speech-to-text not loaded
                     self.say(str(e))
                     self.talk("cannot_understand")
-                    line, asked = "ask_cup", time.monotonic()
+                    asked = time.monotonic()
                     await asyncio.sleep(1)
                     continue
-                if what is None:
-                    self.say("that did not say what is in the cup")
-                    line, asked = "cup_unclear", None
-                    continue
-                scene.cups[k] = what
-                self.say(f"{name} holds {what}")
+                if text and text.strip():   # nobody answered: keep listening
+                    scene.cups[k] = text.strip()
+                    self.say(f"{name}: “{scene.cups[k]}”")
         return await self._plan()
 
     async def _plan(self) -> str:
@@ -1018,7 +1005,7 @@ class Brain:
             request.target_role = "requester" if request.target is speaker else "other"
         self.say("plan: " + ", ".join(f"{p.amount} {p.source} -> {p.into}" for p in plan.pours)
                  + (f", then {plan.present[0]} to {plan.present[1]}" if plan.present else "") + f": “{plan.reply}”")
-        self.talk("plan", reply=plan.reply)
+        self.talk("reply", text=plan.reply)
         return "CHECK" if request.cup() is not None else "RETURN"
 
     async def _sweep_for_cups(self) -> list[float]:
@@ -1126,9 +1113,6 @@ class Brain:
             self.say(f"{why} - recording paused: put the cup within reach, then press Resume")
             return "SAFE_STOP"
         self.say(why)
-        if self.autopilot.enabled:
-            self.autopilot.pause(f"stuck: {why}")
-            self.say(f"autopilot paused - {self.autopilot.paused}")
         return "IDLE"
 
     async def _lift_clear(self, clear_m: float = 0.12) -> None:
@@ -1161,11 +1145,7 @@ class Brain:
         if self.request.plan is not None:
             return await self._find_cup()
         cfg, request = self.cfg.check, self.request
-        if request.autopilot and not self.autopilot.enabled:   # a retry after the autopilot paused or was stopped
-            self.say(f"autopilot stopped ({self.autopilot.paused or 'by the operator'}) - going home")
-            return "IDLE"
-        pan_min, pan_max = ((self.autopilot.pan_min, self.autopilot.pan_max) if self.autopilot.enabled
-                            else (cfg.pan_min_deg, cfg.pan_max_deg))
+        pan_min, pan_max = cfg.pan_min_deg, cfg.pan_max_deg
         if self.session.open:
             self.session.set_phase("positioning")
         self.detail = "Raising the wrist camera to look over the table."
@@ -1376,90 +1356,6 @@ class Brain:
         self._gripper_closed = closed
 
     async def _grasp(self) -> str:
-        """Grasp; under the autopilot also record the attempt (autopilot.AttemptRecorder) and ease the grip after."""
-        ap, cfg = self.autopilot, self.cfg.grasp
-        if not ap.enabled or self.session.open or (cfg.mode not in SCRIPTED and self.policy is None):
-            return await self._grasp_inner()
-        name = cfg.mode if cfg.mode in SCRIPTED else policy_name(self.cfg.models.act_grasp)
-        self.recorder = rec = AttemptRecorder(config.path("data/autopilot"), name, cfg.fps)
-        self.request.autopilot = True   # this cycle ends in Place even if the autopilot pauses meanwhile
-        self._held_rule_fired = False
-        if (first := self.wrist.read()) is not None:
-            rec.survey(first)
-        sampler = asyncio.ensure_future(self._record_steps(rec)) if cfg.mode in SCRIPTED else None
-        try:
-            following = await self._grasp_inner()
-        except BaseException as e:
-            rec.finish(success=None, interrupted=f"{type(e).__name__}: {e}")
-            self.recorder = None
-            raise
-        finally:
-            if sampler is not None:
-                sampler.cancel()
-            rec.close()
-        # Do not keep squeezing at full force while carrying the cube: the gripper servo overheats.
-        self.arm.set_target({"gripper": max(self.arm.pos["gripper"] - 4.0, 0.0)})
-        if following != "VERIFY":
-            self._attempt_done(False, ended_in=following)
-        return following
-
-    async def _record_steps(self, rec: AttemptRecorder) -> None:
-        """The scripted cup grasp has no control steps of its own: sample it at grasp.fps."""
-        period = 1.0 / self.cfg.grasp.fps
-        while True:
-            if not self._act_driving and (frame := self.wrist.read()) is not None:
-                rec.add(frame, dict(self.arm.pos), dict(self.arm.target))
-            await asyncio.sleep(period)
-
-    def _autopilot_ready(self) -> bool:
-        """Whether the autopilot may start its next attempt now; pauses it (or waits) when it must not."""
-        ap = self.autopilot
-        if ap.done >= ap.attempts:
-            ap.pause(f"finished {ap.done} attempts ({ap.successes} succeeded)")
-            self.say(f"autopilot paused - {ap.paused}")
-            return False
-        if free_mb(config.path("data")) < ap.min_free_mb:
-            ap.pause(f"disk nearly full ({free_mb(config.path('data')):.0f} MB free)")
-            self.say(f"autopilot paused - {ap.paused}")
-            return False
-        temps = {j: h.get("temp_c", 0) for j, h in self.arm.health.items()}
-        hottest = max(temps, key=temps.get, default=None)
-        if hottest is not None and temps[hottest] >= ap.max_temp_c:
-            if not self._cooling:
-                self.say(f"autopilot: {hottest} is at {temps[hottest]}°C - resting until every servo is below {ap.cool_c}°C")
-            self._cooling = True
-        if self._cooling and hottest is not None and temps[hottest] > ap.cool_c:
-            self.detail = f"Autopilot resting: {hottest} at {temps[hottest]}°C, goes on below {ap.cool_c}°C."
-            return False
-        self._cooling = False
-        return True
-
-    def _attempt_done(self, success: bool, **info) -> None:
-        """The autopilot's attempt is over: save it with its outcome and count it."""
-        ap, rec = self.autopilot, self.recorder
-        self.recorder = None
-        ap.done += 1
-        ap.successes += bool(success)
-        ap.fails_in_row = 0 if success else ap.fails_in_row + 1
-        if success:
-            self._recoveries = 0
-        entry = {"time": time.strftime("%H:%M:%S"), "policy": rec.meta["policy"] if rec else "?",
-                 "success": bool(success), "held_rule": self._held_rule_fired, **info}
-        if rec is not None:
-            rec.finish(success=bool(success), held_rule=self._held_rule_fired, **info)
-            entry["seconds"] = rec.meta.get("seconds")
-            entry["dir"] = rec.dir.name
-        ap.history = (ap.history + [entry])[-200:]
-        self.say(f"autopilot attempt {ap.done}/{ap.attempts} ({entry['policy']}): "
-                 f"{'success' if success else 'failed'} - {ap.successes} succeeded so far")
-        if ap.enabled and ap.done >= ap.attempts:
-            ap.pause(f"finished {ap.done} attempts ({ap.successes} succeeded)")
-            self.say(f"autopilot paused - {ap.paused}")
-        elif ap.enabled and ap.fails_in_row >= ap.max_fails_in_row:
-            ap.pause(f"{ap.fails_in_row} failed grasps in a row")
-            self.say(f"autopilot paused - {ap.paused}")
-
-    async def _grasp_inner(self) -> str:
         await self._models_loaded()
         cfg = self.cfg.grasp
         self._gripper_closed = False
@@ -1492,33 +1388,26 @@ class Brain:
         held = HeldRule()   # the demonstrations end here, so the policy was never taught what comes after
         period, started = 1.0 / self.cfg.grasp.fps, time.monotonic()
         outcome = "VERIFY"
-        self._act_driving = True
-        try:
-            while (elapsed := time.monotonic() - started) < duration_s:
-                if self.take("grasped"):
-                    break
-                tick = time.monotonic()
-                frame = self.wrist.read()
-                if frame is None:
-                    raise RuntimeError("wrist camera stopped during the grasp")
-                joints = dict(self.arm.pos)
-                action = await asyncio.to_thread(self.policy.act, frame, joints)
-                self.arm.set_target(action, self.cfg.arm.max_speed_dps)
-                if self.recorder is not None:
-                    self.recorder.add(frame, joints, self.arm.target)
-                self._watch_gripper(action["gripper"])
-                if held.add(self.arm.pos["gripper"], action["gripper"]):
-                    self._held_rule_fired = True
-                    self.say(f"the gripper has the cube (stopped at {self.arm.pos['gripper']:.0f}% while still "
-                             f"closing): grasp done after {elapsed:.1f} s")
-                    outcome = "VERIFY"
-                    break
-                self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
-                               f"{elapsed:.0f}/{duration_s} s, chunk {self.policy.replans} runs "
-                               f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
-                await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
-        finally:
-            self._act_driving = False
+        while (elapsed := time.monotonic() - started) < duration_s:
+            if self.take("grasped"):
+                break
+            tick = time.monotonic()
+            frame = self.wrist.read()
+            if frame is None:
+                raise RuntimeError("wrist camera stopped during the grasp")
+            joints = dict(self.arm.pos)
+            action = await asyncio.to_thread(self.policy.act, frame, joints)
+            self.arm.set_target(action, self.cfg.arm.max_speed_dps)
+            self._watch_gripper(action["gripper"])
+            if held.add(self.arm.pos["gripper"], action["gripper"]):
+                self.say(f"the gripper has the cube (stopped at {self.arm.pos['gripper']:.0f}% while still "
+                         f"closing): grasp done after {elapsed:.1f} s")
+                outcome = "VERIFY"
+                break
+            self.detail = (f"ACT policy is grasping (attempt {self.request.attempts}, "
+                           f"{elapsed:.0f}/{duration_s} s, chunk {self.policy.replans} runs "
+                           f"{self.policy.steps} steps before looking again): gripper {action['gripper']:.0f}%.")
+            await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
         self.arm.hold()
         return outcome
 
@@ -1727,7 +1616,6 @@ class Brain:
         session.set_phase("policy")
         self.say(f"episode {number}: the policy drives - press Take over the moment it goes wrong")
         finished = False
-        self._act_driving = True
         try:
             while True:
                 tick = time.monotonic()
@@ -1768,7 +1656,6 @@ class Brain:
                                "it goes wrong.")
                 await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
         finally:
-            self._act_driving = False
             self.arm.hold()
         session.takeovers += 1
         self.say(f"episode {number}: {why} after {time.monotonic() - session.phase_started:.1f} s - match the "
@@ -1932,34 +1819,24 @@ class Brain:
             need = cfg.white_box if scripted else cfg.threshold
             held = p >= need and (not scripted or self.arm.pos["gripper"] <= self.cfg.cups.held_pct[1])
         what, need = ("gripper box white", cfg.white_box) if scripted else ("P(held)", cfg.threshold)
-        gripper = self.arm.pos["gripper"]
-        if self.autopilot.enabled or self.request.autopilot:
-            # Two judges; verify.autopilot_judge picks which one decides, and each attempt records both.
-            # gripper: lifted to the Verify pose, the gripper itself tells: stopped part-closed (5-17 %) = something is
-            # between the jaws; closed (~1 %) = nothing. model: P(held) from grasp_verify on the gripper box.
-            gripper_says, model_says = 5.0 <= gripper <= 17.0, held
-            judge = "model" if cfg.get("autopilot_judge", "gripper") == "model" and (
-                scripted or self.verifier is not None) else "gripper"
-            held = model_says if judge == "model" else gripper_says
-            if gripper_says != model_says:
-                self.say(f"verify judges disagree: {what} = {p:.2f} says {'held' if model_says else 'empty'}, "
-                         f"gripper at {gripper:.0f}% says {'held' if gripper_says else 'empty'} - {judge} decides")
-            if self.recorder is not None:
-                self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1), judge=judge,
-                                   model_says=bool(model_says), gripper_says=bool(gripper_says))
-        elif self.recorder is not None:
-            self._attempt_done(bool(held), p_held=round(float(p), 3), gripper=round(gripper, 1))
         if held:
             self.say(f"yogurt is in the gripper ({what} = {p:.2f})")
-            return "PLACE" if self.autopilot.enabled or self.request.autopilot else "HANDOFF"
+            return "HANDOFF"
 
-        self.say(f"grasp failed ({what} = {p:.2f}, need {need:.2f}) - looking for the cup again")
+        if self.request.grasp_pose is None:
+            self.say(f"grasp failed ({what} = {p:.2f}, need {need:.2f}) - I do not know where the cup stood (the "
+                     "grasp was done by hand): holding it - take the cup, then press Return")
+            return "SAFE_STOP"
+        self.say(f"grasp failed ({what} = {p:.2f}, need {need:.2f}) - putting it back down, then looking again")
+        await self._set_down_free()
         return "CHECK"
 
     async def _verify_cup(self) -> str:
         """Verify while making a drink. The cup stood upright on the table, so from here on its pitch and roll are
-        kept as they are now. No lift to the survey pose (that would tip it): the gripper says whether it holds the
-        cup, having stopped part-shut (cups.held_pct); the operator's Held / Not held decides instead if pressed."""
+        kept as they are now. No lift to the survey pose (that would tip it). The chosen Verify method says whether it
+        holds the cup: the classifier or the detector's held_cup label, P(held) over verify.window_s against
+        verify.threshold; scripted: the gripper, having stopped part-shut (cups.held_pct). The operator's Held / Not
+        held decides instead if pressed."""
         request, c = self.request, self.cfg.cups
         if self.arm.roll_lock is None:
             self.arm.lock_roll(self.arm.cmd["wrist_roll"])
@@ -1974,25 +1851,31 @@ class Brain:
             if lifted is not None:
                 self.detail = "Lifting the cup a little, level."
                 await self.arm.goto(lifted, self.cfg.arm.carry_speed_dps)
-        started, held = time.monotonic(), None
-        while held is None and time.monotonic() - started < self.cfg.verify.window_s:
+        v = self.cfg.verify
+        judge = self.verifier if v.mode != "scripted" else None
+        started, held, scores = time.monotonic(), None, []
+        while held is None and time.monotonic() - started < v.window_s:
             held = self.take("held")
             self.detail = f"Is the cup in the gripper? It stopped at {self.arm.pos['gripper']:.0f}% open."
+            if judge is not None and (frame := self.wrist.read()) is not None:
+                scores.append(await asyncio.to_thread(judge.prob, frame))
+                self.view["held_p"] = sum(scores) / len(scores)
             await asyncio.sleep(0.05)
         gripper = self.arm.pos["gripper"]
-        if held is None:
+        if held is not None:
+            how = "the operator says so"
+        elif scores:
+            p = sum(scores) / len(scores)
+            held = p >= v.threshold
+            how = f"P(held) = {p:.2f}, need {v.threshold:.2f}"
+        else:
             held = c.held_pct[0] <= gripper <= c.held_pct[1]
             how = f"gripper stopped at {gripper:.0f}% (held: {c.held_pct[0]}..{c.held_pct[1]}%)"
-        else:
-            how = "the operator says so"
         if held:
             self.say(f"the cup is in the gripper ({how}); keeping it level at {request.pitch0:.0f}° down")
             return "CARRY" if request.step < len(request.plan.pours) else "HANDOFF"
-        self.say(f"grasp failed ({how}) - letting go and looking again")
-        request.grasp_pose = None
-        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
-        self.arm.lock_pitch(None)
-        await self._back_off()
+        self.say(f"grasp failed ({how}) - putting the cup back down, then looking again")
+        await self._set_cup_down()
         return "CHECK"
 
     def _level_pose(self, reach: float, height: float, lowest: float) -> dict[str, float] | None:
@@ -2007,13 +1890,12 @@ class Brain:
         return None
 
     async def _move_cup(self, pan: float, reach: float, height: float, doing: str, final: dict | None = None,
-                        turned=None, slack: float = 0.0, lifted=None) -> None:
+                        turned=None, slack: float = 0.0) -> None:
         """Carry the held cup, level, to (pan, reach, height): up to the carrying height where it is, round, across,
         then down (to `final`'s shoulder_lift and elbow_flex if given: a pose known to fit, such as where the cup was
         grasped). Up first so it never sweeps through the other cups. turned: awaited once round, with the arm
         still; it returns (pan, reach) to go on to instead (Carry measures the target cup there). slack: if the cup
-        cannot be held level at `height` this far out, it goes as high as it can, at most this far below it.
-        lifted: awaited once up at the carrying height, before turning (Carry checks the cup is in the jaws)."""
+        cannot be held level at `height` this far out, it goes as high as it can, at most this far below it."""
         speed = self.cfg.arm.carry_speed_dps
         here_reach, here_height, _ = kinematics.plane(self.arm.pos)
         high = max(self.cfg.pour.carry_height_m, height)
@@ -2041,8 +1923,6 @@ class Brain:
                 self.say(f"{reach * 100:.0f} cm out the cup can only be held level {got * 100:.1f} cm up, "
                          f"not {height * 100:.1f}")
             await self.arm.goto(pose, speed)
-            if step == "up" and lifted is not None:
-                await lifted()
 
     async def _back_off(self) -> None:
         """Let go of the cup: draw the open jaws back along the gripper, clear of it, then lift."""
@@ -2070,7 +1950,7 @@ class Brain:
         Stop, holding the cup (it is never poured where the target cup is only guessed to be)."""
         request, p = self.request, self.cfg.pour
         pour = request.plan.pours[request.step]
-        what = self.scene.cups[self.scene.index(pour.source)]   # what the held cup holds
+        what = pour.what   # what the held cup holds
         if request.step in request.done:
             self.say(f"pour {request.step + 1} has already been poured - putting it back")
             return "PUT_BACK"
@@ -2112,48 +1992,17 @@ class Brain:
         # Still to be measured: turn straight to the target cup first, so the base camera looks right at it, as it was
         # calibrated; measure() then gives the pan and reach to go on to.
         pan, reach = over(known) if known else (aim["pan"], kinematics.plane(self.arm.pos)[0])
-        try:
-            await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup", turned=measure,
-                                 slack=p.height_slack_m, lifted=self._cup_still_held)
-        except CupNotHeld as e:
-            self.say(f"the {what} is not in the gripper ({e}) - opening it and looking for the cup again")
-            request.grasp_pose = None
-            await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
-            self.arm.lock_pitch(None)
-            self.arm.lock_roll(None)
-            return "CHECK"
+        await self._move_cup(pan, reach, p.height_m, f"Carrying the {what} over the target cup", turned=measure,
+                             slack=p.height_slack_m)
         request.carried = request.step
         return "POUR"
-
-    async def _cup_still_held(self) -> None:
-        """Up at carry height, before anything is carried anywhere: is the cup in the jaws? Verify cannot tell (an
-        empty gripper also stops at the squeeze_pct it was sent to). The held cup sits in the same place in the wrist
-        picture in every pose and fills verify.carry_check.region with white; empty jaws show the room instead.
-        Raises CupNotHeld. A few new pictures, no detector: about 0.2 s. No wrist picture: it cannot tell, goes on."""
-        v = self.cfg.verify
-        c = v.carry_check
-        whites, seen, began = [], self.wrist.stamp, time.monotonic()
-        while len(whites) < c.frames and time.monotonic() - began < 1.0:
-            if self.wrist.stamp != seen and (frame := self.wrist.read()) is not None:
-                seen = self.wrist.stamp
-                h, w = frame.shape[:2]
-                part = frame[int(h * c.region.y1):int(h * c.region.y2), int(w * c.region.x1):int(w * c.region.x2)]
-                whites.append(white_fraction(part, 0.0, 0.0, v.white_level, v.white_spread))
-            await asyncio.sleep(0.01)
-        if not whites:
-            self.say("no wrist picture to check the cup is held - carrying on")
-            return
-        white = float(np.median(whites))
-        self.view["held_p"] = white
-        if white < c.white:
-            raise CupNotHeld(f"{white:.0%} of the cup's place in the picture is white, need {c.white:.0%}")
 
     async def measure_from_base(self, pan: float, looks: int | None = None) -> dict | None:
         """How far out the cup standing at `pan` is, from the base camera, with the arm still: up to `looks`
         pictures (cups.base_distance.looks), stopping at the first that shows it. None if none did. Each picture
-        is one detection, ~1 s on the Pi's CPU."""
+        is one detection by models.base_detector (stock COCO), ~1 s on the Pi's CPU."""
         bd, hfov = self.cfg.cups.base_distance, self.cfg.cameras.base.hfov_deg
-        if self.detector is None:
+        if self.base_detector is None:
             return None
         still = time.monotonic()
         for _ in range(looks or bd.looks):
@@ -2164,15 +2013,13 @@ class Brain:
             if frame is None:
                 return None
             height, width = frame.shape[:2]
-            # Its own, lower score bar: a cup this near is big and cut off by the picture's bottom edge, which the
-            # detector scores low; only the cup straight ahead is taken, so a weak sighting is no risk.
-            found = await asyncio.to_thread(self.detector.detect, frame, min(bd.confidence, self.cfg.check.confidence))
+            found = await asyncio.to_thread(self.base_detector.detect, frame, min(bd.confidence, self.cfg.check.confidence))
             d = basedist.pick(found, width, height, self.bearing_for(pan), bd, hfov)
             if d is None and bd.near_labels:
                 # A cup this near, cut off by the picture's bottom, is something else to the COCO detector (a
                 # "chair" in 2026-12-12's 25 cm picture) but its box is still the cup's: take such a box, when it
                 # is the one straight ahead and whole, but only with a firm score.
-                near = await asyncio.to_thread(self.detector.detect, frame, bd.near_confidence, list(bd.near_labels))
+                near = await asyncio.to_thread(self.base_detector.detect, frame, bd.near_confidence, list(bd.near_labels))
                 d = basedist.pick(near, width, height, self.bearing_for(pan), bd, hfov)
                 found = found + near
             self.base_seen = {"t": time.monotonic(), "size": (width, height), "pan": pan,
@@ -2198,7 +2045,7 @@ class Brain:
         Otherwise: tip by tilt_deg and hold for pour.seconds. Safe Stop here tips it back first (_safe_stop)."""
         request, p = self.request, self.cfg.pour
         pour = request.plan.pours[request.step]
-        what, level = self.scene.cups[self.scene.index(pour.source)], pour.amount
+        what, level = pour.what, pour.amount
         if request.step in request.done:
             return "PUT_BACK"
         roll0 = request.roll0
@@ -2215,7 +2062,7 @@ class Brain:
             request.done.append(request.step)
             scene, into = self.scene, self.scene.index(pour.into)
             added = f"{level} {what}"
-            scene.cups[into] = added if scene.cups[into] == "empty" else f"{scene.cups[into]} + {added}"
+            scene.cups[into] = f"{scene.cups[into]} + {added}"
             said = None
             if self.pour_policy is None and p.flow.enabled:
                 if self.wrist.read() is None:
@@ -2365,16 +2212,22 @@ class Brain:
             self.say("I do not know where the cup stood (the grasp was done by hand): holding it - "
                      "take the cup, then press Return")
             return "SAFE_STOP"
+        await self._set_cup_down()
+        request.attempts, request.centre_failures = 0, 0
+        if request.step >= len(request.plan.pours):   # the cup to hand over, which nobody took
+            return "RETURN"
+        request.step += 1
+        return "CHECK" if request.cup() is not None else "RETURN"
+
+    async def _set_cup_down(self) -> None:
+        """Put the held cup down, level, where it was grasped (request.grasp_pose), let go and back off."""
+        request = self.request
         reach, height, _ = kinematics.plane(request.grasp_pose)
         await self._move_cup(request.grasp_pose["shoulder_pan"], reach, height, "Putting the cup back",
                              final=request.grasp_pose)
         await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         await self._back_off()
-        request.grasp_pose, request.attempts, request.centre_failures = None, 0, 0
-        if request.step >= len(request.plan.pours):   # the cup to hand over, which nobody took
-            return "RETURN"
-        request.step += 1
-        return "CHECK" if request.cup() is not None else "RETURN"
+        request.grasp_pose = None
 
     async def _put_back(self) -> str:
         if self.request.plan is not None:
@@ -2482,6 +2335,14 @@ class Brain:
             self.say("I do not know where the cup stood (the grasp was done by hand): holding it - "
                      "take the cup, then press Return")
             return "SAFE_STOP"
+        await self._set_down_free()
+        self.say("yogurt is back where it was")
+        return "RETURN"
+
+    async def _set_down_free(self) -> None:
+        """Without a recipe: put what the gripper holds back where it was picked up (request.grasp_pose), let go and
+        lift clear, back to the survey pose."""
+        request = self.request
         pan = request.grasp_pose["shoulder_pan"]
         self.detail = "Carrying the yogurt back to where it was picked up."
         await self.arm.goto(self.pose("survey", pan=pan, gripper=False))
@@ -2489,32 +2350,6 @@ class Brain:
         await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
         await self._lift_clear()
         await self.arm.goto(self.pose("survey", pan=pan))
-        self.say("yogurt is back where it was")
-        return "RETURN"
-
-    async def _place(self) -> str:
-        """The operator's Place button: put the cube in the gripper down somewhere on the table, then go home.
-        Somewhere = the arm pose at the grasp of a random demonstration (config/place_poses.json, from
-        yogurt-train's make_grasp_dataset.py takes): a spot the arm reaches at table height."""
-        poses = json.loads(config.path("config/place_poses.json").read_text())
-        pose = dict(random.choice(poses))
-        pose["wrist_roll"] = place_roll(pose["wrist_roll"], self.autopilot.roll_jitter_deg, self.arm.limits["wrist_roll"])
-        self.request.grasp_pose = pose
-        self.say(f"placing the cube at pan {self.request.grasp_pose['shoulder_pan']:.0f}° "
-                 f"(one of {len(poses)} demonstrated grasp poses)")
-        return await self._put_back()
-
-    async def _recover(self) -> str:
-        """Autopilot only, after a move fell short: count the attempt in progress as failed, open the gripper (let
-        go of whatever it pressed on), lift straight up, look over the table again and carry on from Idle."""
-        if self.recorder is not None:
-            self._attempt_done(False, ended_in="RECOVER")
-        self.say(f"recovering from a move that fell short ({self._recoveries} of 3 allowed in a row)")
-        self.detail = "Recovering: opening the gripper and lifting clear."
-        await self.arm.goto({"gripper": self.cfg.grasp.release_pct})
-        await self._lift_clear()
-        await self.arm.goto(self.pose("survey", pan=self.arm.pos["shoulder_pan"]))
-        return "IDLE"
 
     async def _return(self) -> str:
         await self._lift_clear()

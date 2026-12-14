@@ -266,6 +266,7 @@
   .tile input { position:absolute; left:6px; top:6px; accent-color:var(--orange); width:16px; height:16px; cursor:pointer; margin:0; }
   .tile .n { position:absolute; right:6px; bottom:4px; font-size:10px; color:#fff; background:rgba(0,0,0,.6); padding:0 5px; border-radius:3px; }
   .tile .bx { position:absolute; border:2px solid var(--amber); pointer-events:none; }
+  .tile .bx.held { border-color:var(--green4); }
   .tile .bd { position:absolute; left:6px; bottom:4px; font-size:10px; padding:0 6px; border-radius:3px; background:rgba(0,0,0,.7); color:var(--g300); }
   .tile .bd.un { color:var(--amber3); }
   .dialog.viewer { max-width:1200px; padding:16px; }
@@ -278,6 +279,8 @@
   #iv-boxes .bx2.sug { border-style:dashed; border-color:var(--blue3); }
   #iv-boxes .bx2.sel { border-color:var(--orange4); box-shadow:0 0 0 2px rgba(0,0,0,.6), 0 0 0 4px var(--orange4); }
   #iv-boxes .bx2.draft { border-style:dotted; pointer-events:none; }
+  #iv-boxes .bx2.held { border-color:var(--green4); }
+  #iv-boxes .bx2.held i { background:var(--green4); }
   #iv-boxes .bx2 i { position:absolute; left:0; top:-18px; font:600 11px/16px system-ui; font-style:normal; color:#000; background:var(--amber); padding:0 4px; border-radius:3px; }
   .ivtools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
 
@@ -469,7 +472,9 @@
   <div class="cols2">
     <div class="card pad">
       <div class="ctitle">Capture</div>
-      <div class="feedbox"><img id="i-feed" alt="wrist camera"><span class="tag">live wrist camera — the saved pictures have no overlays</span></div>
+      <div class="recrow" style="margin-bottom:8px"><span class="dim">Camera</span>
+        <select class="picker" id="i-cam" aria-label="Camera to take pictures from"><option value="wrist">Wrist camera</option><option value="base">Base camera</option></select></div>
+      <div class="feedbox"><img id="i-feed" alt="camera"><span class="tag" id="i-feedtag">live wrist camera — the saved pictures have no overlays</span></div>
       <div class="recrow" style="margin-top:12px">
         <button class="bigred" id="i-capture"><svg class="i"><use href="#i-disc"/></svg><span>Start saving</span></button>
         <input type="number" class="num" id="i-rate" min="0.2" max="10" step="0.2" value="2" aria-label="Pictures per second"><span class="dim">pictures per second</span>
@@ -590,6 +595,7 @@
     <div class="ivtools" id="iv-tools">
       <button class="btn" id="iv-save" title="Enter">Save boxes</button>
       <button class="btn" id="iv-remove" title="X: the selected box (click one to select it), else the last">Remove box</button>
+      <button class="btn" id="iv-class" title="H: switch the selected box between cup and held cup (the cup in the gripper's jaws); with none selected, the class of the next box you draw"></button>
       <button class="btn" id="iv-none" title="N">No cup in this picture</button>
       <button class="btn ghost" id="iv-clear">Forget the label</button>
       <span class="dim" id="iv-status" style="font-size:13px"></span>
@@ -1836,9 +1842,10 @@ const LABEL_NAMES = {held:"held", empty:"empty", grabbed:"grabbed", not_grabbed:
 const MODEL_OF = {grasp_verify:"grasp_verify", handoff_grab:"handoff_grab", yogurt_detection:"yogurt_detector"};
 const LOOK = ["Look for a cup", "state", "CHECK", ["IDLE", "SAFE_STOP"]];   // Check with no recipe: any cup
 const HELPERS = {
-  yogurt_detection: {hint:"In Safe Stop, move to the survey pose (the view Survey and Check have), put 2–4 cups down side by side, start saving and turn the arm so the cups cross the picture. Then box EVERY cup in every picture.",
-    buttons:[["Survey pose", "pose", "survey", ["SAFE_STOP"]], ["Pan −5°", "jog", -5, ["SAFE_STOP"]], ["Pan +5°", "jog", 5, ["SAFE_STOP"]]]},
-  grasp_verify: {hint:"Look for a cup, grasp it, and the robot lifts it to the camera and waits in Verify. Save a burst while it waits; Not held sends it round again. While making a drink the gripper's position decides instead (cups.held_pct), so this model is only needed without a recipe (autopilot). It only sees the white gripper box.",
+  yogurt_detection: {hint:"In Safe Stop, move to the survey pose (the view Survey and Check have), put 2–4 cups down side by side, start saving and turn the arm so the cups cross the picture. Then box EVERY cup in every picture. For the grasp check (Verify), also save bursts while the robot holds a cup (Look for a cup, then Grasp done: it waits in Verify), and box the cup in the jaws as a held cup (H, green); every other cup is a cup.",
+    buttons:[["Survey pose", "pose", "survey", ["SAFE_STOP"]], ["Pan −5°", "jog", -5, ["SAFE_STOP"]], ["Pan +5°", "jog", 5, ["SAFE_STOP"]],
+             ["Idle", "state", "IDLE", null], LOOK, ["Cup centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]]]},
+  grasp_verify: {hint:"Look for a cup, grasp it, and the robot lifts it to the camera and waits in Verify. Save a burst while it waits; Not held sends it round again. Verify uses it when Verify method is the trained grasp_verify classifier, also while making a drink. It only sees the white gripper box.",
     buttons:[["Idle", "state", "IDLE", null], LOOK, ["Cup centred", "signal", "found", ["CHECK"]], ["Grasp done", "signal", "grasped", ["GRASP"]],
              ["Not held — go round again", "held", false, ["VERIFY"]]]},
   handoff_grab: {hint:"Look for a cup and grasp it from the side, then Held — go to Handoff (arm stretched out holding the cup), then SAFE STOP so it stays put. Use that same pose for every burst, grabbed and not grabbed. The model only sees the white gripper box: keep the cup and the hand around it inside it. Rest the arm with Return about once a minute: the shoulder works hard in that pose.",
@@ -1858,10 +1865,13 @@ function burstName(name) {
   return d.toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit"}) + (m[7] ? ` (${m[7].slice(1)})` : "");
 }
 function imageFeed(on) {
-  const img = $("i-feed");
-  if (on && !img.getAttribute("src")) img.src = location.origin + "/video/wrist";
+  const img = $("i-feed"), cam = $("i-cam").value, want = location.origin + "/video/" + cam;
+  $("i-feedtag").textContent = `live ${cam} camera — the saved pictures have no overlays`;
+  if (on && img.getAttribute("src") !== want) img.src = want;
   if (!on && img.getAttribute("src")) img.removeAttribute("src");
 }
+$("i-cam").value = localStorage.getItem("yogurt.lab.icam") || "wrist";
+$("i-cam").onchange = () => { localStorage.setItem("yogurt.lab.icam", $("i-cam").value); imageFeed(true); renderImagesLive(); };
 
 async function loadImages() {
   try { IM = await get("/api/lab/images"); } catch (e) { toast("Could not read the wrist images", e.message, true); return; }
@@ -1883,7 +1893,8 @@ function renderImageSets() {
     return progressRow(SET_NAMES[`${ds}/${lb}`], v.images, v.target, `${v.images} / ${v.target} · ${v.bursts} burst${v.bursts === 1 ? "" : "s"}`); }).join("")
     + (ds === "yogurt_detection" ? (() => { const v = IM.sets[iset];
         return progressRow("With a label", v.labelled, Math.max(1, v.images), `${v.labelled} / ${v.images} · ${v.no_cup} without cup`)
-          + progressRow("With 2+ cups", v.several, Math.max(1, Math.round(v.labelled / 3)), `${v.several} pictures · ${v.cups} boxes in all`); })() : "");
+          + progressRow("With 2+ cups", v.several, Math.max(1, Math.round(v.labelled / 3)), `${v.several} pictures · ${v.cups} boxes in all`)
+          + progressRow("Held cups", v.held, 150, `${v.held} / 150 cups in the jaws boxed (the grasp check)`); })() : "");
   if (ds === "yogurt_detection") {
     const v = IM.sets[iset], left = v.images - v.labelled;
     $("i-labelling").innerHTML = left
@@ -1915,7 +1926,9 @@ function helper([label, kind, value]) {
 
 function renderImagesLive() {
   if (!IM || !S) return;
-  const cap = S.capture, btn = $("i-capture"), cameraOk = S.hardware["wrist camera"] === "ok";
+  const cap = S.capture, btn = $("i-capture"), camName = $("i-cam").value, camState = S.hardware[`${camName} camera`], cameraOk = camState === "ok";
+  $("i-cam").disabled = cap.running;
+  if (cap.running && cap.camera) $("i-cam").value = cap.camera;
   btn.classList.toggle("stop", cap.running);
   btn.querySelector("span").textContent = cap.running ? "Stop saving" : "Start saving";
   btn.querySelector("use").setAttribute("href", cap.running ? "#i-stop" : "#i-disc");
@@ -1925,7 +1938,7 @@ function renderImagesLive() {
   $("i-capstat").innerHTML = cap.running
     ? `<span class="badt">●</span> Saving into <b>${esc(SET_NAMES[`${cap.dataset}/${cap.label}`])}</b>: ${cap.saved} picture${cap.saved === 1 ? "" : "s"} so far.`
     : cameraOk ? `Pictures go into <b>${esc(SET_NAMES[iset])}</b>, in a new burst each time you start.`
-    : `<span class="badt">Wrist camera: ${esc(S.hardware["wrist camera"])}</span>`;
+    : `<span class="badt">${esc(camName)} camera: ${esc(camState)}</span>`;
   if (cap.running) capBurst = {set:`${cap.dataset}/${cap.label}`, burst:cap.burst};
   if (capWas && !cap.running && capBurst) {  // a burst just finished: show it
     if (capBurst.set === iset) wantedBurst = capBurst.burst;
@@ -1941,7 +1954,7 @@ $("i-capture").onclick = () => {
   if (S.capture.running) return tryPost("/api/lab/images/capture", {stop:true}, "Could not stop").catch(() => {});
   const rate = Number($("i-rate").value);
   if (!(rate >= 0.2 && rate <= 10)) return toast("Pictures per second must be between 0.2 and 10", "", true);
-  tryPost("/api/lab/images/capture", {dataset:dsOf(iset), label:lbOf(iset), per_second:rate}, "Could not start saving").catch(() => {});
+  tryPost("/api/lab/images/capture", {dataset:dsOf(iset), label:lbOf(iset), per_second:rate, camera:$("i-cam").value}, "Could not start saving").catch(() => {});
 };
 
 async function loadBursts() {
@@ -1997,8 +2010,8 @@ function renderGrid() {
   $("ib-grid").innerHTML = IMGS.map((im, i) => {
     let mark = "";
     if (ds === "yogurt_detection") {
-      if (Array.isArray(im.box)) mark = im.box.map(([x1, y1, x2, y2]) =>
-        `<span class="bx" style="left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%"></span>`).join("")
+      if (Array.isArray(im.box)) mark = im.box.map(([x1, y1, x2, y2, c]) =>
+        `<span class="bx${c === 1 ? " held" : ""}" style="left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%"></span>`).join("")
         + (im.box.length > 1 ? `<span class="bd">${im.box.length} cups</span>` : "");
       else mark = im.box === "none" ? `<span class="bd">no cup</span>` : `<span class="bd un">no label yet</span>`;
     }
@@ -2056,7 +2069,9 @@ async function afterImageChange(left) {
 
 // picture viewer, and the box editor for the detector: one box around EVERY cup in the picture (a cup left without
 // a box is taught to the detector as "not a cup"). Drag to add a box, click one to select it, X removes it.
-let ivIndex = 0, ivBoxes = [], ivKind = null, ivSel = -1, ivDrag = null, ivDraft = null, ivToken = 0;
+// Each box is [x1, y1, x2, y2, class]: 0 a cup, 1 a held cup (in the gripper's jaws); H switches it.
+let ivIndex = 0, ivBoxes = [], ivKind = null, ivSel = -1, ivDrag = null, ivDraft = null, ivToken = 0, ivClass = 0;
+const CLASS_NAMES = ["cup", "held cup"];
 const GUESS_KEY = "yogurt.lab.guesses", guesses = () => localStorage.getItem(GUESS_KEY) !== "0";
 $("iv-guess").checked = guesses();
 $("iv-guess").onchange = () => {
@@ -2085,13 +2100,16 @@ async function showViewerImage() {
 }
 function drawIvBoxes() {
   const pct = ([x1, y1, x2, y2]) => `left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%`;
-  $("iv-boxes").innerHTML = ivBoxes.map((b, k) => `<div class="bx2${ivKind === "suggested" ? " sug" : ""}${k === ivSel ? " sel" : ""}" data-k="${k}" style="${pct(b)}"><i>${k + 1}</i></div>`).join("")
+  $("iv-boxes").innerHTML = ivBoxes.map((b, k) => `<div class="bx2${ivKind === "suggested" ? " sug" : ""}${b[4] === 1 ? " held" : ""}${k === ivSel ? " sel" : ""}" data-k="${k}" style="${pct(b)}"><i>${k + 1}${b[4] === 1 ? " held" : ""}</i></div>`).join("")
     + (ivDraft ? `<div class="bx2 draft" style="${pct(ivDraft)}"></div>` : "");
-  const n = ivBoxes.length, cups = `${n} cup${n === 1 ? "" : "s"}`;
+  const n = ivBoxes.length, held = ivBoxes.filter(b => b[4] === 1).length;
+  const cups = `${n} cup${n === 1 ? "" : "s"}${held ? ` (${held} held)` : ""}`;
+  $("iv-class").textContent = ivSel >= 0 && ivBoxes[ivSel]
+    ? `Make box ${ivSel + 1} a ${CLASS_NAMES[1 - (ivBoxes[ivSel][4] || 0)]} (H)` : `Next box: ${CLASS_NAMES[ivClass]} (H)`;
   $("iv-status").textContent = {saved:`Saved: ${cups}. Drag to add a cup that was missed; click a box and press X to remove it.`,
     none:"Labelled: no cup in this picture.",
     suggested:`The detector's guess is dashed (${cups}): add any cup it missed, remove wrong boxes (click, X), then Save boxes.`,
-    drawn:`${cups} boxed: box every cup in the picture, then Save boxes (Enter).`,
+    drawn:`${cups} boxed: box every cup in the picture (the one in the jaws as a held cup: H), then Save boxes (Enter).`,
     null:"No label yet: drag a box around each cup, or press No cup (N)."}[ivKind];
   $("iv-save").disabled = !n || ivKind === "saved";
   $("iv-remove").disabled = !n;
@@ -2109,7 +2127,7 @@ window.addEventListener("mousemove", e => { if (!ivDrag) return; const [x, y] = 
   ivDraft = [Math.min(ivDrag[0], x), Math.min(ivDrag[1], y), Math.max(ivDrag[0], x), Math.max(ivDrag[1], y)]; drawIvBoxes(); });
 window.addEventListener("mouseup", () => {
   if (ivDrag && ivDraft && ivDraft[2] - ivDraft[0] >= 0.01 && ivDraft[3] - ivDraft[1] >= 0.01) {
-    ivBoxes.push(ivDraft); ivSel = ivBoxes.length - 1;
+    ivBoxes.push([...ivDraft, ivClass]); ivSel = ivBoxes.length - 1;
     if (ivKind !== "suggested") ivKind = "drawn";
   }
   if (ivDrag) { ivDrag = null; ivDraft = null; drawIvBoxes(); }
@@ -2119,6 +2137,13 @@ function removeIvBox() {
   ivBoxes.splice(ivSel >= 0 ? ivSel : ivBoxes.length - 1, 1); ivSel = -1;
   if (ivKind === "saved" || ivKind === null) ivKind = "drawn";
   if (!ivBoxes.length && ivKind !== "suggested") ivKind = savedKind(IMGS[ivIndex]) === "saved" ? "drawn" : null;
+  drawIvBoxes();
+}
+function toggleIvClass() {
+  if (ivSel >= 0 && ivBoxes[ivSel]) {
+    ivBoxes[ivSel][4] = ivBoxes[ivSel][4] === 1 ? 0 : 1;
+    if (ivKind === "saved" || ivKind === null) ivKind = "drawn";
+  } else ivClass = 1 - ivClass;
   drawIvBoxes();
 }
 async function saveLabel(label) {
@@ -2132,6 +2157,7 @@ async function saveLabel(label) {
 }
 $("iv-save").onclick = () => ivBoxes.length && saveLabel(ivBoxes.map(b => b.map(v => Math.round(v * 1e4) / 1e4)));
 $("iv-remove").onclick = () => removeIvBox();
+$("iv-class").onclick = () => toggleIvClass();
 $("iv-none").onclick = () => saveLabel("none");
 $("iv-clear").onclick = () => saveLabel(null);
 $("iv-prev").onclick = () => { if (ivIndex > 0) { ivIndex--; showViewerImage(); } };
@@ -2144,6 +2170,7 @@ function viewerKeys(e) {
   else if (isDetector() && e.key === "Enter") { e.preventDefault(); $("iv-save").click(); }
   else if (isDetector() && (e.key === "n" || e.key === "N")) { e.preventDefault(); $("iv-none").click(); }
   else if (isDetector() && (e.key === "x" || e.key === "X")) { e.preventDefault(); removeIvBox(); }
+  else if (isDetector() && (e.key === "h" || e.key === "H")) { e.preventDefault(); toggleIvClass(); }
 }
 async function startLabelling() {
   $("iv-auto").checked = true;

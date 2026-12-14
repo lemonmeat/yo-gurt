@@ -3,7 +3,8 @@
 Everything lands under data/, in the layout the trainers in yogurt.train read back:
     data/wake_word/<label>/<time>[_phrase].wav
     data/<dataset>/<label>/<burst>/<n>.jpg            (one folder per Start/Stop burst)
-    data/yogurt_detection/labels/<burst>/<n>.txt      (the cup detector's boxes, one line per cup, mirroring images/)
+    data/yogurt_detection/labels/<burst>/<n>.txt      (the cup detector's boxes, one line per cup, mirroring images/;
+                                                       class 0 = cup, 1 = held_cup: the cup in the gripper's jaws)
 The trainers hold out whole bursts for validation, so bursts are moved and deleted as a whole or
 image by image, never renamed or merged. Grasp demonstrations are LeRobot datasets: see lab.py.
 """
@@ -38,6 +39,8 @@ TRAIN = {"wake_word": "uv run python -m yogurt.train.wake_word",
          "grasp_verify": "uv run python -m yogurt.train.classifier grasp_verify",
          "handoff_grab": "uv run python -m yogurt.train.classifier handoff_grab",
          "yogurt_detection": "uv run python -m yogurt.train.detector train"}
+CLASSES = ["cup", "held_cup"]   # the cup detector's classes, in YOLO class-index order
+
 MODELS = {"wake_word": "wake_word", "grasp_verify": "grasp_verify", "handoff_grab": "handoff_grab",
           "yogurt_detection": "yogurt_detector"}
 PROMPTS = config.ROOT / "data" / "wake_word" / "prompts.json"  # what the Lab asks people to say
@@ -146,10 +149,14 @@ class ImageCapture:
     def __init__(self):
         self.folder: Path | None = None
         self.saved = 0
+        self.camera = "wrist"   # which camera the pictures come from: "wrist" or "base"
         self._next = 0.0
         self._period = 0.5
 
-    def start(self, dataset: str, label: str, per_second: float) -> None:
+    def start(self, dataset: str, label: str, per_second: float, camera: str = "wrist") -> None:
+        if camera not in ("wrist", "base"):
+            raise ValueError(f"unknown camera {camera}")
+        self.camera = camera
         if label not in IMAGE_SETS.get(dataset, []):
             raise ValueError(f"unknown dataset/label {dataset}/{label}")
         folder = _unique(DATA / dataset / label / _stamp())
@@ -161,7 +168,7 @@ class ImageCapture:
         return self.saved
 
     def offer(self, frame: np.ndarray) -> None:
-        """Called with every new wrist frame; keeps the ones that are due."""
+        """Called with every new frame of the chosen camera; keeps the ones that are due."""
         now = time.monotonic()
         if self.folder is not None and now >= self._next:
             cv2.imwrite(str(self.folder / f"{self.saved:05d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -207,8 +214,8 @@ def _label_file(image: Path) -> Path:
 
 
 def _box(image: Path):
-    """The detector label of a picture: a list of boxes, one per cup, each [x1, y1, x2, y2] (fractions); "none" (no
-    cup in the picture) or None (not labelled). YOLO format, one line per cup, so a one-cup label reads as before."""
+    """The detector label of a picture: a list of boxes, one per cup, each [x1, y1, x2, y2, class] (fractions; class
+    an index into CLASSES); "none" (no cup in the picture) or None (not labelled). YOLO format, one line per cup."""
     label = _label_file(image)
     if not label.exists():
         return None
@@ -217,7 +224,8 @@ def _box(image: Path):
         parts = line.split()
         if len(parts) >= 5:
             cx, cy, w, h = (float(v) for v in parts[1:5])
-            boxes.append([round(cx - w / 2, 4), round(cy - h / 2, 4), round(cx + w / 2, 4), round(cy + h / 2, 4)])
+            boxes.append([round(cx - w / 2, 4), round(cy - h / 2, 4), round(cx + w / 2, 4), round(cy + h / 2, 4),
+                          int(parts[0])])
     return boxes or "none"
 
 
@@ -236,6 +244,7 @@ def image_sets() -> dict:
                 entry["no_cup"] = sum(b == "none" for b in labels)
                 entry["cups"] = sum(len(b) for b in labels if isinstance(b, list))          # boxes drawn in all
                 entry["several"] = sum(isinstance(b, list) and len(b) > 1 for b in labels)  # pictures with 2+ cups
+                entry["held"] = sum(box[4] == 1 for b in labels if isinstance(b, list) for box in b)  # held_cup boxes
             out[f"{dataset}/{label}"] = entry
     return out
 
@@ -338,8 +347,9 @@ def next_unlabelled() -> tuple[str, str] | None:
 
 
 def save_box(burst: str, name: str, box) -> None:
-    """The label of one picture: a list of boxes, one around every cup in it, each [x1, y1, x2, y2] as fractions of
-    the picture (a single [x1, y1, x2, y2] is one box); "none" for 'no cup here'; None to forget the label.
+    """The label of one picture: a list of boxes, one around every cup in it, each [x1, y1, x2, y2, class] as
+    fractions of the picture, class 0 (cup, also when left out) or 1 (held_cup: the cup in the jaws); "none" for
+    'no cup here'; None to forget the label.
 
     Written in YOLO format (class cx cy w h, one line per cup); an empty file marks a picture with no cup. Every cup in
     the picture needs its box: one left out is taught to the detector as "not a cup".
@@ -352,15 +362,16 @@ def save_box(burst: str, name: str, box) -> None:
         label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("")
         return
-    boxes = [box] if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box) \
-        else box
-    if not (isinstance(boxes, list) and all(isinstance(b, list) and len(b) == 4 for b in boxes)):
-        raise ValueError("a label is a list of boxes, each [x1, y1, x2, y2]")
+    if not (isinstance(box, list) and all(isinstance(b, list) and len(b) in (4, 5) for b in box)):
+        raise ValueError("a label is a list of boxes, each [x1, y1, x2, y2, class]")
     lines = []
-    for b in boxes:
-        x1, y1, x2, y2 = (min(max(float(v), 0.0), 1.0) for v in b)
+    for b in box:
+        x1, y1, x2, y2 = (min(max(float(v), 0.0), 1.0) for v in b[:4])
+        cls = b[4] if len(b) == 5 else 0
+        if cls not in range(len(CLASSES)):
+            raise ValueError(f"a box's class is 0 ({CLASSES[0]}) or 1 ({CLASSES[1]})")
         if abs(x2 - x1) < 0.005 or abs(y2 - y1) < 0.005:
             raise ValueError("a box is too small: drag around the whole cup")
-        lines.append(f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {abs(x2 - x1):.6f} {abs(y2 - y1):.6f}")
+        lines.append(f"{cls} {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {abs(x2 - x1):.6f} {abs(y2 - y1):.6f}")
     label.parent.mkdir(parents=True, exist_ok=True)
     label.write_text("\n".join(lines) + "\n")

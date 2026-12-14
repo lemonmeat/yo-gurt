@@ -7,7 +7,8 @@
 
 `pretrained` needs no data but is only a starting point: it was never shown your cups through this lens and
 also fires on bowls and glasses. `train` reads data/yogurt_detection/images/**.jpg with the matching
-labels/**.txt (YOLO format, one line per cup, written by the Lab's box-drawing panel) and learns one class, "cup".
+labels/**.txt (YOLO format, one line per cup, written by the Lab's box-drawing panel) and learns two classes:
+"cup" and "held_cup" (the cup in the gripper's jaws, for the grasp check).
 Both write models/yogurt_detector.onnx (16:9 input, boxes already filtered inside the model).
 
 `hailo` compiles the same weights to models/yogurt_detector.hef for the AI HAT+ 2 (Hailo-10H). It
@@ -21,7 +22,7 @@ import random
 import shutil
 from pathlib import Path
 
-from .. import config
+from .. import collect, config
 
 DATA = config.ROOT / "data" / "yogurt_detection"
 WORK = config.ROOT / "outputs" / "yogurt_detector"
@@ -82,6 +83,9 @@ def train(cfg, epochs: int) -> None:
     cups = [len((DATA / "labels" / f.relative_to(DATA / "images")).with_suffix(".txt").read_text().split()) // 5
             for f in images]   # YOLO: five numbers per box
     with_cup, several = sum(n > 0 for n in cups), sum(n > 1 for n in cups)
+    held = sum(line.startswith("1 ") for f in images
+               for line in (DATA / "labels" / f.relative_to(DATA / "images")).with_suffix(".txt").read_text().splitlines())
+    print(f"{held} held_cup boxes (the cup in the jaws)")
     print(f"{len(images)} labelled images: {with_cup} with a cup ({sum(cups)} boxes, {several} pictures with 2+ cups), "
           f"{len(images) - with_cup} with none")
     if with_cup < 50:
@@ -112,7 +116,7 @@ def train(cfg, epochs: int) -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     (WORK / "train.txt").write_text("\n".join(map(str, training)))
     (WORK / "val.txt").write_text("\n".join(map(str, val)))
-    (WORK / "data.yaml").write_text(f"train: {WORK / 'train.txt'}\nval: {WORK / 'val.txt'}\nnames:\n  0: cup\n")
+    (WORK / "data.yaml").write_text(f"train: {WORK / 'train.txt'}\nval: {WORK / 'val.txt'}\nnames:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(collect.CLASSES)))
     model = YOLO(str(config.ROOT / "outputs" / BASE_WEIGHTS))
     result = model.train(data=str(WORK / "data.yaml"), epochs=epochs, imgsz=640, batch=16, project=str(WORK),
                          name="run", exist_ok=True, plots=False)

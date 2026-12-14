@@ -555,3 +555,15 @@ class Classifier:
         logits = np.asarray(self.model.run(cv2.cvtColor(small, cv2.COLOR_BGR2RGB))[0], dtype=np.float64).reshape(-1)
         odds = np.exp(logits - logits.max())
         return float(odds[1] / odds.sum())
+
+
+class HeldCup:
+    """Verify with the cup detector's "held_cup" label (the cup in the gripper's jaws), in place of a Classifier:
+    prob() is the best held_cup score in the wrist picture, 0 if there is none. `detector` gives the loaded
+    detector each time, so a reloaded one is used."""
+
+    def __init__(self, detector):
+        self.detector = detector
+
+    def prob(self, frame: np.ndarray) -> float:
+        return max((d.score for d in self.detector().detect(frame, 0.1, ["held_cup"])), default=0.0)

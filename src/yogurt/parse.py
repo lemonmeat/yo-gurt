@@ -4,11 +4,12 @@ Every question goes to that one model and is answered in a fixed JSON shape (a s
 word rules, and when OpenRouter cannot be reached (no key, offline, out of credit, past slm.timeout_s twice), the
 robot says it did not understand.
 
-parse_command        is what was said a request for the robot at all (Parse)?
-parse_cup_contents   the answer to "What's in this cup?" (ASK_CUP_CONTENTS): an ingredient, empty, something else.
-make_plan            the plan for a request, from the world (the cups by id, what each holds, the people in view
-                     by id): pours from one cup into another (little, medium, lots), in order, then at most one cup
-                     handed to one person, last.
+parse_command        is what was said a request for the robot at all (Parse)? And a short reply to say back to it.
+make_plan            the plan for a request, from the world (the cups by id, what the person said each holds, the
+                     people in view by id): pours from one cup into another (little, medium, lots), in order, then
+                     at most one cup handed to one person, last.
+
+The answer to "What's in this cup?" is not read here: it is kept as said, and make_plan reads it.
 """
 
 import json
@@ -21,7 +22,6 @@ from . import config
 
 log = logging.getLogger(__name__)
 
-INGREDIENTS = ("coffee", "milk", "chocolate", "sugar")
 AMOUNTS = ("little", "medium", "lots")   # how much one pour is; the seconds per amount are in config pour.seconds
 
 ORDER_SYSTEM = """You read one sentence that a person said to a robot arm named Gurt. The robot makes drinks \
@@ -31,28 +31,24 @@ misheard as "Yo girl", "Yo good") may appear at the start.
 
 Reply with JSON: "request": "task" if the person asks the robot to make a drink, pour something, or give or \
 bring a cup or drink to somebody. "nothing" for anything else: questions, greetings, thanks, small talk, unclear \
-words, cancelling, or only the robot's name."""
+words, cancelling, or only the robot's name.
+"reply": what the robot says back aloud, one short friendly sentence. For a task, that it will look at the cups \
+first. For anything else, answer the person naturally, as Gurt would."""
 
-ORDER_EXAMPLES = [("make me a latte", "task"), ("gurt, a mocha for him please", "task"),
-                  ("pour some milk into the coffee", "task"), ("hand me the empty cup", "task"),
-                  ("what time is it", "nothing"), ("thank you", "nothing"), ("yo gurt", "nothing")]
-
-CUP_SYSTEM = """A robot arm that makes drinks points at one cup on the table and asks "What's in this cup?". \
-You read the person's answer, from a speech recogniser, so it may contain small mistakes. Reply with JSON:
-- "contents": "coffee", "milk", "chocolate" or "sugar" if the cup holds that ingredient (any words for it: \
-"cocoa" is chocolate, "espresso" is coffee). "empty" if the cup is empty or is the one to make the drink in ("it's \
-empty", "nothing", "that's my cup", "make it in that one"). "other" if it holds something else ("water", \
-"juice"). "unclear" if the answer does not say what is in the cup."""
-
-CUP_EXAMPLES = [("milk", "milk"), ("that one's got the coffee in it", "coffee"), ("it's empty", "empty"),
-                ("cocoa powder", "chocolate"), ("that's my cup", "empty"), ("water", "other"),
-                ("I don't know", "unclear"), ("what?", "unclear")]
+ORDER_EXAMPLES = [("make me a latte", "task", "Sure, let me look at the cups."),
+                  ("gurt, a mocha for him please", "task", "One mocha coming up, let me look at the cups."),
+                  ("pour some milk into the coffee", "task", "Okay, let me find the milk and the coffee."),
+                  ("hand me the empty cup", "task", "Sure, let me look at the cups."),
+                  ("hi", "nothing", "Hi there! Want me to make you a drink?"),
+                  ("what time is it", "nothing", "I don't have a clock, sorry, but I can make you a coffee."),
+                  ("thank you", "nothing", "You're welcome!"), ("yo gurt", "nothing", "Yes? What can I make you?")]
 
 
 @dataclass
 class Command:
     text: str
     kind: str                   # "task" or "nothing"
+    reply: str = ""             # what the robot says back
     model: str = ""             # the language model that answered ("": none was asked)
 
 
@@ -61,6 +57,7 @@ class Pour:
     source: str                 # cup id, e.g. "c2"
     into: str                   # cup id
     amount: str                 # AMOUNTS
+    what: str                   # what is poured, in a word or two ("coffee"), to say and log
 
 
 @dataclass
@@ -128,68 +125,59 @@ def _chat(system: str, examples: list[tuple[str, dict]], text: str) -> list[dict
 
 
 def parse_command(text: str, model: LanguageModel) -> Command:
-    """Is this a request for the robot? Raises RuntimeError if the model does not answer."""
+    """Is this a request for the robot, and what does it say back? Raises RuntimeError if the model does not
+    answer."""
     if not text.strip():
         return Command(text, "nothing")
-    schema = {"type": "object", "required": ["request"],
-              "properties": {"request": {"type": "string", "enum": ["task", "nothing"]}}}
-    examples = [(said, {"request": kind}) for said, kind in ORDER_EXAMPLES]
+    schema = {"type": "object", "required": ["request", "reply"],
+              "properties": {"request": {"type": "string", "enum": ["task", "nothing"]}, "reply": {"type": "string"}}}
+    examples = [(said, {"request": kind, "reply": reply}) for said, kind, reply in ORDER_EXAMPLES]
     answer = model.ask(_chat(ORDER_SYSTEM, examples, text), schema)
-    return Command(text, answer["request"], model.name)
-
-
-def parse_cup_contents(text: str, model: LanguageModel) -> str | None:
-    """What the person says is in the cup the robot points at: an ingredient, "empty" or "something else"; None if
-    the answer does not say. Raises RuntimeError if the model does not answer."""
-    if not text.strip():
-        return None
-    schema = {"type": "object", "required": ["contents"], "properties": {"contents": {
-        "type": "string", "enum": [*INGREDIENTS, "empty", "other", "unclear"]}}}
-    examples = [(said, {"contents": what}) for said, what in CUP_EXAMPLES]
-    what = model.ask(_chat(CUP_SYSTEM, examples, text), schema)["contents"]
-    return {"other": "something else", "unclear": None}.get(what, what)
+    return Command(text, answer["request"], answer["reply"], model.name)
 
 
 PLAN_SYSTEM = """You plan what a robot arm does for a request someone made. The arm can do only two things:
 - pour from one cup into another: "little", "medium" or "lots" of what the first cup holds;
 - hand one cup to one person, as the very last thing.
-You get the request, the cups on the table by id with what each holds, the people in view by id (the speaker is \
+You get the request, the cups on the table by id with what each holds (the person's own words for it, from a \
+speech recogniser, so they may contain small mistakes; poured additions follow a "+"), the people in view by id (the speaker is \
 the one who asked; "deg_from_speaker" is how far each other person stands from the speaker), and the menu: how \
 much of each ingredient goes in each known drink.
 
-Make a drink in an "empty" cup, one pour per ingredient, in the order coffee, chocolate, milk, sugar. Never pour \
+Make a drink in an empty cup, one pour per ingredient, in the order coffee, chocolate, milk, sugar. Never pour \
 from an empty cup, or from a cup into itself. Hand the drink over at the end to whoever it is for: the speaker \
 ("me", or nobody said), or another person ("him", "her", "my friend": the other person nearest the speaker; if \
 nobody else is in view, the speaker). Pour an ingredient only from a cup that holds exactly that \
 ingredient: never one ingredient in place of another. Leave out an ingredient no cup holds and say so in the reply.
 
 Reply with JSON: "reply": one short friendly sentence the robot says about what it will do. "pours": the pours, \
-in order. "present_cup", "present_to": the cup handed over and to whom, or "" and "" if nothing is handed over. \
+in order, each with "what": the ingredient poured, in a word or two ("coffee"). "present_cup", "present_to": the cup handed over and to whom, or "" and "" if nothing is handed over. \
 "problem": "" if it can be done; otherwise, in a few plain words for the person, why not (then no pours, nothing \
 handed over)."""
 
 PLAN_EXAMPLE = (
     {"request": "make her a latte with extra sugar", "speaker": "p1",
-     "cups": [{"id": "c1", "holds": "milk"}, {"id": "c2", "holds": "coffee"}, {"id": "c3", "holds": "empty"},
-              {"id": "c4", "holds": "sugar"}],
+     "cups": [{"id": "c1", "holds": "milk"}, {"id": "c2", "holds": "that one's got the coffee in it"},
+              {"id": "c3", "holds": "nothing, that's my cup"}, {"id": "c4", "holds": "sugar"}],
      "people": [{"id": "p1", "deg_from_speaker": 0}, {"id": "p2", "deg_from_speaker": 25}],
      "menu": {"latte": {"coffee": "little", "milk": "lots"}}},
     {"reply": "Okay, a latte with extra sugar for her.",
-     "pours": [{"from": "c2", "into": "c3", "amount": "little"}, {"from": "c1", "into": "c3", "amount": "lots"},
-               {"from": "c4", "into": "c3", "amount": "lots"}],
+     "pours": [{"from": "c2", "into": "c3", "amount": "little", "what": "coffee"},
+               {"from": "c1", "into": "c3", "amount": "lots", "what": "milk"},
+               {"from": "c4", "into": "c3", "amount": "lots", "what": "sugar"}],
      "present_cup": "c3", "present_to": "p2", "problem": ""})
 
 
 def make_plan(request: str, cups: dict[str, str], people: dict[str, float], speaker: str, menu: dict,
               model: LanguageModel) -> Plan | str:
     """The language model's plan for a request, as it gives it, or in words why it cannot be done. cups: id -> what
-    it holds; people: id -> degrees from the speaker. Raises RuntimeError if the model does not answer."""
+    the person said it holds; people: id -> degrees from the speaker. Raises RuntimeError if the model does not answer."""
     cup_ids, person_ids = list(cups), list(people)
     schema = {"type": "object", "required": ["reply", "pours", "present_cup", "present_to", "problem"], "properties": {
         "reply": {"type": "string"},
-        "pours": {"type": "array", "items": {"type": "object", "required": ["from", "into", "amount"], "properties": {
+        "pours": {"type": "array", "items": {"type": "object", "required": ["from", "into", "amount", "what"], "properties": {
             "from": {"type": "string", "enum": cup_ids}, "into": {"type": "string", "enum": cup_ids},
-            "amount": {"type": "string", "enum": list(AMOUNTS)}}}},
+            "amount": {"type": "string", "enum": list(AMOUNTS)}, "what": {"type": "string"}}}},
         "present_cup": {"type": "string", "enum": [*cup_ids, ""]},
         "present_to": {"type": "string", "enum": [*person_ids, ""]},
         "problem": {"type": "string"}}}
@@ -202,4 +190,4 @@ def make_plan(request: str, cups: dict[str, str], people: dict[str, float], spea
     if a["problem"]:
         return a["problem"]
     present = (a["present_cup"], a["present_to"]) if a["present_cup"] else None
-    return Plan([Pour(p["from"], p["into"], p["amount"]) for p in a["pours"]], present, a["reply"])
+    return Plan([Pour(p["from"], p["into"], p["amount"], p["what"]) for p in a["pours"]], present, a["reply"])

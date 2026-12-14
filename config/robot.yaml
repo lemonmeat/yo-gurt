@@ -51,14 +51,11 @@ talk:
   volume: 1.0
   echo_s: 0.4             # the microphones ignore this long after the robot stops talking (the room's echo)
   lines:
-    looking: Okay, let me look at the cups.
-    not_a_request: Sorry, I can only make drinks.
     not_heard: Sorry, I didn't catch that.
     cannot_understand: Sorry, I can't understand commands right now.
     ask_cup: What's in this cup?
-    cup_unclear: Sorry, I didn't get that. What's in this cup?
     cannot_make: Sorry, I can't do that, because {why}.
-    plan: "{reply}"
+    reply: "{text}"           # what the language model says back to a command, or about its plan
     adding: Adding {amount} {what}.
     offer_requester: Here you go.
     offer_other: Here you go. Someone asked me to give you this.
@@ -295,21 +292,16 @@ gripper_box:
 verify:
   mode: scripted          # scripted: no model, held when the gripper box is white enough (white_box below) and the
                           # jaws stopped part-shut. model: grasp_verify's P(held), trained on a cube, which scores a
-                          # held cup 0.1-0.5 (a dropdown in Models and hardware chooses, Idle or Safe Stop)
-  threshold: 0.5          # model: P(held) needed
+                          # held cup 0.1-0.5. detector: the cup detector's held_cup label, P(held) = its best
+                          # held_cup score in the wrist picture. model and detector also decide while making a drink
+                          # (scripted: the gripper position there). A dropdown in Models and hardware chooses, Idle or
+                          # Safe Stop
+  threshold: 0.5          # model, detector: P(held) needed
   window_s: 1.0           # averaged over this long
   white_box: 0.4          # scripted: held when this share of the gripper box is white: a cup in the jaws is a white
                           # wall (a held cup measured 0.56, an empty box ~0)
   white_level: 150        # a pixel is white when its darkest channel is at least this and its channels are within
   white_spread: 45        # ... this of each other (as grasp.cup.white)
-  autopilot_judge: model  # what decides held/empty under the autopilot: model (grasp_verify's P(held) on the gripper
-                          # box) or gripper (where the gripper stopped: 5-17 % shut = held). Both are recorded.
-  carry_check:            # Carry, once up at carry height: is the cup still in the jaws? (Verify cannot tell: an empty
-                          # gripper also stops at the 45 % it is sent to; an empty one was "poured" at 16:40 on
-                          # 2026-12-12.) The held cup sits in the same place in the wrist picture in every pose.
-    region: {x1: 0.45, y1: 0.60, x2: 0.80, y2: 0.85}   # inside the held cup (fractions of the wrist picture)
-    white: 0.8            # held when this share of the region is white (white_level, white_spread) ...
-    frames: 3             # ... in the median of this many new pictures. Not: back to Check, gripper open
 
 handoff:
   timeout_s: 15           # nobody takes it -> put it back

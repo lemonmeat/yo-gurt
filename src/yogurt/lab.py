@@ -694,8 +694,8 @@ def upload_images(dataset: str, repo: str, private: bool) -> dict:
                     found = boxes if isinstance(boxes, list) else []
                     row["labelled"] = boxes is not None
                     row["objects"] = {"bbox": [[round(x1 * w, 1), round(y1 * h, 1), round((x2 - x1) * w, 1),
-                                                round((y2 - y1) * h, 1)] for x1, y1, x2, y2 in found],
-                                      "category": [0] * len(found)}
+                                                round((y2 - y1) * h, 1)] for x1, y1, x2, y2, _ in found],
+                                      "category": [b[4] for b in found]}
                     if boxes is not None:
                         label_file = collect._label_file(image)
                         files[label_file.relative_to(root).as_posix()] = label_file
@@ -728,8 +728,8 @@ def upload_images(dataset: str, repo: str, private: bool) -> dict:
 def _image_card(dataset: str, repo: str, counts: dict, bursts: int) -> str:
     if dataset == "yogurt_detection":
         what = (f"{counts.get('images', 0)} wrist-camera pictures of cups, {counts.get('labelled', 0)} of them "
-                f"labelled ({counts.get('cups', 0)} cup boxes in all), in {bursts} bursts. One class: `cup`.")
-        columns = ("- `objects`: `bbox` as [x, y, width, height] in pixels (COCO style) and `category` (0 = cup)\n"
+                f"labelled ({counts.get('cups', 0)} cup boxes in all), in {bursts} bursts. Classes: `cup` (0) and `held_cup` (1, the cup in the gripper's jaws).")
+        columns = ("- `objects`: `bbox` as [x, y, width, height] in pixels (COCO style) and `category` (0 = cup, 1 = held_cup)\n"
                    "- `labelled`: false for pictures nobody has boxed yet. Leave those out when training: they "
                    "have no boxes, which would teach \"no cup here\"\n"
                    "- `labels/` holds the same boxes in YOLO format, mirroring `images/`")

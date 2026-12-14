@@ -45,6 +45,8 @@ mic:
 models:
   wake_word: models/wake_word.onnx        # tiny, runs every 100 ms: keep on the CPU
   yogurt_detector: models/yogurt_detector.hef   # `detector hailo` on an x86 Linux box makes it
+  base_detector: models/base_detector.onnx   # stock COCO yolo11s, CPU: the base camera's cup distance in Carry. The
+                          # wrist-trained cup model does not see cups from the base camera (2026-12-14)
   grasp_verify: models/grasp_verify.onnx
   handoff_grab: models/handoff_grab.onnx
   act_grasp: models/act_grasp/040000/pretrained_model/

@@ -250,7 +250,7 @@
         <span class="note" id="policy-note"></span></div>
       <div id="pick-detector"><select class="picker" id="detector" aria-label="Yogurt detector" title="Which detector file Check and Grasp find the yogurt with (.hef on the AI HAT+ 2, .onnx on the CPU), until a restart. Idle or Safe Stop"></select>
         <span class="note" id="detector-note"></span></div>
-      <div id="pick-verify"><select class="picker" id="verify" aria-label="Verify method" title="How Verify decides the cup is held: the scripted check (no model) or the trained model, which was trained on a cube. Idle or Safe Stop"></select>
+      <div id="pick-verify"><select class="picker" id="verify" aria-label="Verify method" title="How Verify decides the cup is held: the scripted check (no model), the trained grasp_verify classifier, or the cup detector's held_cup label. Idle or Safe Stop"></select>
         <span class="note" id="verify-note"></span></div>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn" id="reconnect"><svg class="i"><use href="#i-redo"/></svg>Reconnect hardware</button>
@@ -277,10 +277,10 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const PIPELINE = ["IDLE","LISTEN","PARSE","SURVEY","ASK_CUP_CONTENTS","CHECK","GRASP","VERIFY","CARRY","POUR","PUT_BACK","HANDOFF","RETURN","PLACE"];
+const PIPELINE = ["IDLE","LISTEN","PARSE","SURVEY","ASK_CUP_CONTENTS","CHECK","GRASP","VERIFY","CARRY","POUR","PUT_BACK","HANDOFF","RETURN"];
 const STEP_TIPS = {SURVEY:"Sweep the table: find every cup and tag it with what is remembered about it", ASK_CUP_CONTENTS:"Point at each cup not known yet and ask what is in it",
   CARRY:"Carry the held cup over the target cup", POUR:"Tip the held cup into the target cup for its time",
-  PUT_BACK:"Put the held cup back where it was", PLACE:"Put the held cube down somewhere on the table"};
+  PUT_BACK:"Put the held cup back where it was"};
 const C = {orange:"#f97316", green:"#22c55e", blue:"#3b82f6",
            g800:"#1f2937", g700:"#374151", g500:"#6b7280", g400:"#9ca3af", g200:"#e5e7eb"};
 // A state's name as people read it: SAFE_STOP -> Safe stop.

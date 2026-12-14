@@ -154,7 +154,6 @@ def make_app(cfg, brain: Brain) -> web.Application:
             "machine": cfg.machine, "code": code, "session": brain.session_status(),
             "capture": capture_status(),
             "check": {"pan_min": cfg.check.pan_min_deg, "pan_max": cfg.check.pan_max_deg},
-            "autopilot": brain.autopilot.status(),
             # Faces on the wrist camera, by pixel (no embeddings: those never leave the robot), and what face
             # tracking costs on each camera.
             "wrist_faces": [{"id": f.id, "box": list(f.box), "base_id": f.base_id, "alike": round(f.alike, 2),
@@ -170,24 +169,6 @@ def make_app(cfg, brain: Brain) -> web.Application:
     async def set_state(request):
         brain.go((await request.json())["state"])
         return web.json_response({"ok": True})
-
-    @routes.post("/api/autopilot")
-    async def autopilot(request):
-        """Start, change or stop the autopilot (autopilot.py). Body: any of enabled, attempts, reset (zero the
-        counts), max_fails_in_row, pan_min, pan_max, roll_jitter_deg, max_temp_c, cool_c, min_free_mb."""
-        body, ap = await request.json(), brain.autopilot
-        if body.get("reset"):
-            ap.done = ap.successes = ap.fails_in_row = 0
-        for key in ("attempts", "max_fails_in_row", "pan_min", "pan_max", "roll_jitter_deg", "max_temp_c",
-                    "cool_c", "min_free_mb"):
-            if key in body:
-                setattr(ap, key, type(getattr(ap, key))(body[key]))
-        if "enabled" in body:
-            ap.enabled = bool(body["enabled"])
-            if ap.enabled:
-                ap.paused, ap.fails_in_row = "", 0
-            brain.say(f"autopilot {'started' if ap.enabled else 'stopped'} by the operator")
-        return web.json_response(ap.status())
 
     @routes.post("/api/cups/forget")
     async def forget_cups(request):
@@ -415,7 +396,7 @@ def make_app(cfg, brain: Brain) -> web.Application:
         folder = brain.capture.folder
         if folder is None:
             return {"running": False, "saved": brain.capture.saved}
-        return {"running": True, "saved": brain.capture.saved, "dataset": folder.parent.parent.name,
+        return {"running": True, "saved": brain.capture.saved, "camera": brain.capture.camera, "dataset": folder.parent.parent.name,
                 "label": folder.parent.name, "burst": folder.name}
 
     def not_capturing(dataset: str, label: str, burst: str) -> None:
@@ -439,15 +420,16 @@ def make_app(cfg, brain: Brain) -> web.Application:
 
     @routes.get("/api/lab/images/propose/{burst}/{name}")
     async def lab_propose(request):
-        """The loaded detector's guess at every cup, drawn for the person to correct."""
+        """The loaded detector's guess at every cup (and held cup, once it knows them), for the person to correct."""
         if brain.detector is None:
             return web.json_response({"boxes": []})
         file = await find(collect.image_file, "yogurt_detection", "images", request.match_info["burst"],
                           request.match_info["name"])
         frame = cv2.imread(str(file))
-        found = await asyncio.to_thread(brain.detector.detect, frame, cfg.check.confidence)
+        found = await asyncio.to_thread(brain.detector.detect, frame, cfg.check.confidence, collect.CLASSES)
         h, w = frame.shape[:2]
-        return web.json_response({"boxes": [[d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h] for d in found]})
+        return web.json_response({"boxes": [[d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h,
+                                             collect.CLASSES.index(d.label)] for d in found]})
 
     @routes.get("/api/lab/images/{dataset}/{label}")
     async def lab_bursts(request):
@@ -476,7 +458,8 @@ def make_app(cfg, brain: Brain) -> web.Application:
         elif brain.capture.folder is not None:
             raise RuntimeError("pictures are already being saved: press Stop first")
         else:
-            brain.capture.start(body["dataset"], body["label"], min(max(float(body.get("per_second", 2)), 0.2), 10))
+            brain.capture.start(body["dataset"], body["label"], min(max(float(body.get("per_second", 2)), 0.2), 10),
+                                body.get("camera", "wrist"))
         return web.json_response(capture_status())
 
     @routes.post("/api/lab/images/delete")
